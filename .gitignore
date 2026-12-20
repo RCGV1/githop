@@ -1,0 +1,16 @@
+base.json
+.githop-cache/
+.private/
+.wrangler/
+dist/
+node_modules/
+.dev.vars*
+.env*
+wrangler.production.json
+.DS_Store
+*.log
+*.pem
+*.sqlite*
+
+/snapshot.json
+/people.json

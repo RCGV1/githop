@@ -1,0 +1,50 @@
+torvalds|Linus Torvalds|Linux
+gaearon|Dan Abramov|React
+yyx990803|Evan You|Vue.js
+karpathy|Andrej Karpathy|nanoGPT
+gvanrossum|Guido van Rossum|Python
+tj|TJ Holowaychuk|Express
+dhh|David Heinemeier Hansson|Rails
+sindresorhus|Sindre Sorhus|Awesome
+antfu|Anthony Fu|Vitest
+addyosmani|Addy Osmani|Chrome
+taylorotwell|Taylor Otwell|Laravel
+mitsuhiko|Armin Ronacher|Flask
+simonw|Simon Willison|Datasette
+danielmiessler|Daniel Miessler|Fabric
+kentcdodds|Kent C. Dodds|Testing Library
+rauchg|Guillermo Rauch|Vercel
+shadcn|Shadcn|shadcn/ui
+Rich-Harris|Rich Harris|Svelte
+mojombo|Tom Preston-Werner|GitHub
+defunkt|Chris Wanstrath|GitHub
+pjhyett|PJ Hyett|GitHub
+jashkenas|Jeremy Ashkenas|CoffeeScript
+paulirish|Paul Irish|Chrome DevTools
+davidfowl|David Fowler|ASP.NET
+shanselman|Scott Hanselman|.NET
+ry|Ryan Dahl|Node.js
+mdo|Mark Otto|Bootstrap
+fat|Jacob Thornton|Bootstrap
+colinhacks|Colin McDonnell|Zod
+wesbos|Wes Bos|JavaScript
+brendaneich|Brendan Eich|JavaScript
+tjdevries|TJ DeVries|Neovim
+ThePrimeagen|ThePrimeagen|Vim
+mxcl|Max Howell|Homebrew
+matz|Yukihiro Matsumoto|Ruby
+fabpot|Fabien Potencier|Symfony
+josevalim|José Valim|Elixir
+BurntSushi|Andrew Gallant|ripgrep
+mitchellh|Mitchell Hashimoto|Ghostty
+geohot|George Hotz|tinygrad
+kelseyhightower|Kelsey Hightower|Kubernetes
+bagder|Daniel Stenberg|curl
+tiangolo|Sebastián Ramírez|FastAPI
+fchollet|François Chollet|Keras
+jeremyhoward|Jeremy Howard|fast.ai
+justjavac|迷渡|JavaScript
+JakeWharton|Jake Wharton|Android
+bramus|Bramus Van Damme|CSS
+adamwathan|Adam Wathan|Tailwind CSS
+bholley|Bobby Holley|Firefox

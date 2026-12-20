@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>GitHop · Degrees of separation on GitHub</title>
+    <meta
+      name="description"
+      content="How many hops connect two GitHub users? Trace a path through real GitHub activity and challenge a friend."
+    />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="How close are you on GitHub?" />
+    <meta property="og:description" content="Find your path to Linus Torvalds or a friend through public collaborations, memberships and follows." />
+    <meta name="twitter:card" content="summary" />
+    <script src="/theme.js"></script>
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body class="home">
+    <header>
+      <nav>
+        <a class="logo" href="/"
+          ><svg
+            aria-hidden="true"
+            viewBox="0 0 32 32"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="3"
+          >
+            <path d="M7 6v21m0-5C7 13 25 20 25 6" />
+            <circle cx="7" cy="6" r="4" fill="var(--paper)" />
+            <circle cx="7" cy="26" r="4" fill="var(--paper)" />
+            <circle cx="25" cy="6" r="5" stroke="none" fill="var(--accent)" /></svg
+          >GitHop</a
+        >
+        <a id="boardButton" href="/leaderboard">Leaderboard</a>
+        <button id="help">How it works</button>
+        <button class="square" id="sound" aria-label="Toggle sound"></button>
+        <button id="theme" class="square" aria-label="Change theme"></button>
+      </nav>
+    </header>
+    <main id="sky">
+      <div class="wrap">
+        <section id="intro">
+          <h1>How close are you on GitHub?</h1>
+          <p id="description">Trace a path through shared code, reviews and conversations.</p>
+          <form id="form">
+            <div class="pair">
+              <label for="a">Your GitHub username</label>
+              <div class="username">
+                <span aria-hidden="true">@</span>
+                <input required maxlength="40" id="a" aria-describedby="status"
+                  placeholder="e.g. defunkt" autocomplete="off" autocapitalize="none" spellcheck="false" />
+              </div>
+              <label for="b">Their GitHub username</label>
+              <div class="username">
+                <span aria-hidden="true">@</span>
+                <input required maxlength="40" id="b" aria-describedby="status"
+                  placeholder="e.g. torvalds" value="torvalds" autocomplete="off" autocapitalize="none" spellcheck="false" />
+              </div>
+            </div>
+            <div class="row pairActions">
+              <button class="primary" id="go">Find my path</button>
+              <button id="invite" type="button">Invite a friend</button>
+            </div>
+            <label class="countPref homePref"><input type="checkbox" id="countHome"> Help improve GitHop’s connection database and leaderboard</label>
+            <div id="status" role="status"></div>
+          </form>
+          <section id="legends" hidden>
+            <div class="sampleHead"><h2>GitHub legends</h2><button id="allLegends" aria-expanded="false">Show all</button></div>
+            <div id="legendGrid"></div>
+          </section>
+          <section id="sample" hidden>
+            <div class="sampleHead">
+              <h2>Example path</h2>
+              <button id="refresh" type="button">Show another</button>
+            </div>
+            <div id="samplePath"></div>
+          </section>
+        </section>
+        <section id="results" hidden></section>
+      </div>
+    </main>
+    <footer>
+      <a href="/contact">Sponsor GitHop</a
+      ><a href="https://github.com/RCGV1/githop" rel="noreferrer">GitHub</a
+      ><a href="/contact#privacy">Privacy</a>
+    </footer>
+    <dialog id="modal">
+      <button id="close" aria-label="Close">×</button>
+      <div id="content"></div>
+    </dialog>
+  </body>
+</html>

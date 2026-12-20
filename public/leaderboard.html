@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Leaderboard · GitHop</title>
+    <meta name="description" content="See who appears in other GitHop visitors’ paths.">
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <script src="/theme.js"></script>
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/leaderboard.css">
+    <script type="module" src="/leaderboard.js"></script>
+  </head>
+  <body class="home">
+    <header>
+      <nav>
+        <a class="logo" href="/"
+          ><svg
+            aria-hidden="true"
+            viewBox="0 0 32 32"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="3"
+          >
+            <path d="M7 6v21m0-5C7 13 25 20 25 6" />
+            <circle cx="7" cy="6" r="4" fill="var(--paper)" />
+            <circle cx="7" cy="26" r="4" fill="var(--paper)" />
+            <circle cx="25" cy="6" r="5" stroke="none" fill="var(--accent)" /></svg
+          >GitHop</a
+        >
+        <a href="/">Find a path</a>
+        <button id="theme" class="square" aria-label="Change theme"></button>
+      </nav>
+    </header>
+    <main class="wrap" id="board">
+      <h1>Leaderboard</h1>
+      <p class="lede">Who appears most often between two people on GitHop?</p>
+      <div id="boardPartner" hidden></div>
+      <section id="community" aria-label="Top connectors">
+        <div id="periods" role="group" aria-label="Time period" hidden>
+          <button data-period="all">All time</button>
+          <button data-period="month">30 days</button>
+          <button data-period="week">7 days</button>
+        </div>
+        <div id="boardStatus" role="status">Loading rankings…</div>
+        <template id="emptyBoard">
+          <svg aria-hidden="true" viewBox="0 0 236 84" width="236" height="84" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M22 15h24c26 0 20 27 44 27h56c24 0 18-27 44-27h24M22 69h24c26 0 20-27 44-27h56c24 0 18 27 44 27h24"/>
+            <path d="M39 42h158" stroke-dasharray="4 5"/>
+            <g fill="var(--paper)"><circle cx="16" cy="15" r="6"/><circle cx="16" cy="69" r="6"/><circle cx="220" cy="15" r="6"/><circle cx="220" cy="69" r="6"/><circle cx="33" cy="42" r="6"/><circle cx="203" cy="42" r="6"/></g>
+            <circle cx="118" cy="42" r="27" stroke="var(--accent)" fill="var(--paper)"/>
+            <g stroke="var(--accent)" stroke-width="2.5"><circle cx="118" cy="36" r="6"/><path d="M106 55c0-13 24-13 24 0" stroke-linecap="round"/></g>
+          </svg>
+          <strong>No one has reached 10 appearances yet</strong>
+          <p>Only people in the middle of a path count. Today’s appearances are included after midnight UTC.</p>
+        </template>
+        <div id="standings" hidden>
+          <div class="columns"><span>Rank</span><span>Connector</span><span>Appearances</span></div>
+          <div id="podium" hidden></div>
+          <div id="rankingList"></div>
+        </div>
+        <p id="updated">Counts include completed UTC days.</p>
+      </section>
+      <details id="lookup">
+        <summary>Look up a GitHub username</summary>
+        <form id="checkCount">
+          <input type="text" maxlength="40" placeholder="@username" aria-label="GitHub username" autocapitalize="none" spellcheck="false" required>
+          <button class="primary">Check</button>
+        </form>
+        <div id="myCount" role="status"></div>
+      </details>
+      <details id="rules">
+        <summary>Counting rules &amp; privacy</summary>
+        <p>If a path goes from Alex through Sam to Jo, only Sam earns an appearance. Each browser can report Sam once a day.</p>
+        <p>We show the top 10 connectors. Counts are estimates from browser reports, rounded down to tens. Ties share a rank. At 100 appearances you can share The Connector award.</p>
+        <p>We skip examples, shared results, alternate paths and searches between two featured developers.</p>
+        <label class="countPref"><input type="checkbox" id="countPaths"> Help improve GitHop’s connection database and leaderboard</label>
+        <p>GitHop checks public GitHub issues, pull requests, follow lists and organizations for new connections and counts how often people appear between two accounts on a path. <a href="/contact#privacy">Privacy details</a></p>
+      </details>
+    </main>
+    <footer>
+      <a href="/contact">Sponsor GitHop</a
+      ><a href="/contact#privacy">Privacy</a>
+    </footer>
+    <dialog id="modal">
+      <button id="close" aria-label="Close">×</button>
+      <div id="content"></div>
+    </dialog>
+  </body>
+</html>

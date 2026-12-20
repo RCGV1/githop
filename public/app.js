@@ -1,0 +1,767 @@
+import { countPath, suggestProject } from "./board.js";
+import { awards, showCollection } from "./awards.js";
+import { paintCard } from "./cards.js";
+import { lookup } from "./search.js";
+import { showSponsors, sponsors } from "./sponsor.js";
+showSponsors(sponsors);
+import { track } from "./metrics.js";
+const $ = (id) => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+
+const clean = (value) => value.trim().replace(/^@/, "");
+const valid = (value) => /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i.test(value);
+const display = (id) => id.toLowerCase() === "torvalds" ? "Linus Torvalds" : "@" + id;
+let target = clean(params.get("b") ?? params.get("target") ?? "torvalds");
+$("b").value = target;
+const score = params.get("beat") ?? params.get("score");
+let beat =
+  /^\d+$/.test(score) && Number.isSafeInteger(Number(score))
+    ? Number(score)
+    : null;
+const hops = (n) => n + " hop" + (n === 1 ? "" : "s");
+const description = document.querySelector("#intro p");
+const defaultDescription = description.textContent;
+const title = document.querySelector("#intro h1");
+const defaultTitle = title.textContent;
+function resetPrompt() {
+  beat = null;
+  title.textContent = defaultTitle;
+  description.textContent = defaultDescription;
+}
+if (valid(target) && beat !== null)
+  description.textContent = "Your friend reached " + display(target) + " in " + hops(beat) + ". Can you beat that?";
+else if (valid(target) && params.has("b") && !params.has("a")) {
+  title.textContent = "How close are you to @" + target + "?";
+  description.textContent = "Enter your GitHub username to find out.";
+}
+$("b").addEventListener("input", resetPrompt);
+for (const field of [$("a"), $("b")]) {
+  // Intercept full profile URLs before maxlength truncates them.
+  field.addEventListener("paste", (event) => {
+    if (field.readOnly) return;
+    const value = event.clipboardData?.getData("text/plain").trim();
+    const profile = value?.match(/^(?:https?:\/\/)?(?:www\.)?github\.com\/([a-z0-9-]+)\/?(?:[?#].*)?$/i);
+    if (!profile || !valid(profile[1])) return;
+    event.preventDefault();
+    field.value = profile[1];
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  field.addEventListener("input", () => {
+    if (field.value.startsWith("@")) field.value = field.value.slice(1);
+    if ($("noPath")) history.replaceState(null, "", "/");
+    $("status").textContent = "";
+  });
+}
+$("b").addEventListener("focus", () => $("b").select());
+let data,
+  serial = 0,
+  audio,
+  sound = false;
+const esc = (s) =>
+  String(s)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+const image = (id) =>
+  '<img alt="" loading="lazy" src="https://github.com/' +
+  encodeURIComponent(id) +
+  '.png?size=120">';
+track("home");
+
+let refreshLegends = () => {};
+let loadingLegends;
+function legends() {
+  return loadingLegends ??= loadLegends();
+}
+async function loadLegends() {
+  try {
+    const {legends: list} = await fetch("/legends").then(res => res.json());
+    const favorites = ["torvalds","gvanrossum","gaearon","karpathy","ry","dhh"];
+    const byId = new Map(list.map(row=>[row[0],row]));
+    const entries = favorites.map(id=>byId.get(id)).filter(Boolean);
+    entries.push(...list.filter(([id])=>!favorites.includes(id)));
+    const grid = $("legendGrid"), more = $("allLegends");
+    let expanded = false;
+    function highlight() {
+      const same = data && data.a.toLowerCase() === clean($("a").value).toLowerCase();
+      for (const item of grid.children) {
+        const id = item.dataset.id;
+        const distance = same ? data.distances?.[id] : undefined;
+        item.setAttribute("aria-pressed",id.toLowerCase()===clean($("b").value).toLowerCase());
+        item.querySelector("small").textContent = byId.get(id)[2];
+        if (Number.isInteger(distance)) {
+          const count = document.createElement("strong");
+          count.textContent = hops(distance);
+          item.querySelector("small").append(" · ", count);
+        }
+      }
+    }
+    function render() {
+      grid.innerHTML=entries.slice(0,expanded?entries.length:6).map(([id,name,role])=>
+        '<button type="button" data-id="'+esc(id)+'">'+image(id)+'<span><b>'+esc(name)+'</b><small>'+esc(role)+'</small></span></button>'
+      ).join("");
+      highlight();
+      more.textContent=expanded?"Show fewer":"Show all "+entries.length;
+      more.setAttribute("aria-expanded",expanded);
+    }
+    more.onclick=()=>{expanded=!expanded;render();};
+    grid.onclick=event=>{
+      const item=event.target.closest("[data-id]");
+      if(!item || $("go").disabled)return;
+      if (!$("results").hidden && item.dataset.id.toLowerCase() === target.toLowerCase()) return;
+      const switching = !!$("noPath") || !$("results").hidden;
+      $("b").value=item.dataset.id;
+      if (switching && clean($("a").value)) {
+        resetPrompt();
+        openedResult = false;
+        run($("a").value, null, "", item);
+        return;
+      }
+      $("b").dispatchEvent(new Event("input"));
+      if(clean($("a").value)) $("form").requestSubmit();
+      else $("a").focus();
+    };
+    refreshLegends = highlight;
+    $("a").addEventListener("input",highlight);
+    $("b").addEventListener("input",highlight);
+    render();
+    $("legends").hidden=false;
+  } catch { loadingLegends = null; }
+}
+async function copy(button, text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    button.textContent = "Copied ✓";
+  } catch {
+    prompt("Copy this", text);
+  }
+}
+
+function beep() {
+  if (!sound) return;
+  audio ??= new AudioContext();
+  [392, 523, 784].forEach((f, i) => {
+    const o = audio.createOscillator(),
+      g = audio.createGain(),
+      t = audio.currentTime + i * 0.09;
+    o.type = "square";
+    o.frequency.value = f;
+    g.gain.setValueAtTime(0.035, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+    o.connect(g).connect(audio.destination);
+    o.start(t);
+    o.stop(t + 0.15);
+  });
+}
+function speaker() {
+  $("sound").innerHTML =
+    '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="2"><path d="M3 9h4l5-5v16l-5-5H3z M16 9' +
+    (sound ? "q3 3 0 6 M19 6q6 6 0 12" : "l6 6m0-6-6 6") +
+    '"/></svg>';
+  $("sound").setAttribute("aria-pressed", sound);
+}
+speaker();
+$("sound").onclick = () => {
+  sound = !sound;
+  speaker();
+  beep();
+};
+function dialog(html) {
+  $("content").innerHTML = html;
+  $("modal").showModal();
+  $("modal").scrollTop = 0;
+}
+$("close").onclick = () => $("modal").close();
+const modeLabel = (m) =>
+  ({
+    Issues: "Discussed an issue",
+    Social: "Follow",
+    Orgs: "Shared organization",
+    Fixes: "Issue fixes",
+    PRs: "PR comments",
+    Reviews: "Reviews",
+    DNA: "Edited the same line",
+    Files: "Edited the same file",
+    Tags: "Tag + reply",
+  })[m] || m;
+const workLabels = {
+  Reviews: ["PR reviewed or merged", "PRs reviewed or merged"],
+  PRs: ["PR discussion", "PR discussions"],
+  Issues: ["issue discussion", "issue discussions"],
+  Coauthors: ["co-authored commit", "co-authored commits"],
+  DNA: ["same-line edit", "same-line edits"],
+  Files: ["shared file edit", "shared file edits"],
+  Fixes: ["issue fix", "issue fixes"],
+  Tags: ["tag and reply", "tags and replies"],
+};
+function workSummary(edge) {
+  return Object.entries(edge.counts)
+    .sort((a, b) => b[1] - a[1])
+    .map(([mode, n]) => n + " " + workLabels[mode][n === 1 ? 0 : 1])
+    .join(" · ");
+}
+
+$("help").onclick = () =>
+  dialog(
+    '<h2>How GitHop works</h2><p>One connection is one hop. If you reviewed someone’s code and Linus follows them, you’re two hops from Linus.</p>' +
+    '<p>GitHop looks for the fewest hops in public GitHub activity. Stronger evidence breaks ties. Select a step to see the source.</p>' +
+    '<p>A follow counts toward the follower. Stars don’t count. Private activity and gaps in our sample can hide a path.</p>' +
+    '<a class="guide" href="/algorithm">Read the algorithm and scoring rules →</a>',
+  );
+$("form").onsubmit = (e) => {
+  e.preventDefault();
+  openedResult = false;
+  run($("a").value);
+};
+function check(id, value) {
+  if (valid(value)) return true;
+  $("status").textContent = "Enter a GitHub username, like torvalds.";
+  $(id).focus();
+  return false;
+}
+$("invite").onclick = () => {
+  const me = clean($("a").value);
+  if (check("a", me)) invite(me);
+};
+function invite(me) {
+  $("status").textContent = "";
+  const url = location.origin + "/?" + new URLSearchParams({ b: me });
+  const text = "How many GitHub hops are there between you and @" + me + "?";
+  dialog('<h2>Invite a friend</h2><div class="invitePath" aria-hidden="true">' +
+    image(me) + '<span></span><b>?</b></div><p>' + esc(text) +
+    '</p><p>Send this link so a friend can enter their username and trace a path to you.</p><div class="row actions">' +
+    (navigator.share ? '<button class="primary" id="sendInvite">Share invite</button>' : '') +
+    '<button id="copyInvite">Copy invite link</button></div><p class="fine">Friends need access to GitHop to open the link.</p>');
+  $("copyInvite").onclick = () => copy($("copyInvite"), url);
+  if ($("sendInvite")) $("sendInvite").onclick = () =>
+    navigator.share({text, url}).catch((e) => {
+      if (e.name !== "AbortError") $("copyInvite").focus();
+    });
+}
+function showForm() {
+  $("results").hidden = true;
+  $("results").replaceChildren();
+  document.body.classList.remove("answered");
+  $("intro").hidden = false;
+  if ($("legends").parentNode !== $("intro")) $("sample").before($("legends"));
+}
+async function run(value, guess = null, via = "", legend = null) {
+  const a = clean(value);
+  const b = clean($("b").value);
+  if (!check("a", a) || !check("b", b)) return;
+  $("b").value = b;
+  $("a").readOnly = $("b").readOnly = true;
+  $("invite").disabled = true;
+  const n = ++serial;
+  $("a").value = a;
+  if (!legend) $("status").textContent = "Tracing connections to " + display(b) + "…";
+  $("form").setAttribute("aria-busy", "true");
+  $("go").disabled = true;
+  // Mark the clicked button without resizing the result or moving the grid.
+  legend?.setAttribute("aria-busy", "true");
+  if (legend) $("results").inert = true;
+  track("search");
+  try {
+    const result = await lookup(a, b, n, (msg) => {
+      if (!legend && n === serial) $("status").textContent = msg;
+    });
+    if (n !== serial) return;
+    data = result;
+    target = Object.keys(result.paths).find((id) => id.toLowerCase() === b.toLowerCase()) ?? b;
+    $("b").value = target;
+    const paths = [result.paths[target], ...(result.alternatives ?? [])];
+    const chosen = via && valid(via) && paths.find(path =>
+      path?.at(-1)?.from.toLowerCase() === via.toLowerCase());
+    const selected = chosen || paths[0];
+    $("results").inert = false;
+    show(selected, guess, !!legend);
+    if (!openedResult && result.communityEligible) {
+      countPath(selected);
+      if (!legend) suggestProject(result.resourceHints ?? result.orgHints);
+    }
+  } catch (e) {
+    if (n === serial) {
+      showForm();
+      const status = $("status");
+      status.textContent = e.message;
+      if (!["missing","deleted","excluded","invalid"].includes(e.code)) {
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.textContent = "Try again";
+        retry.className = "retryLookup";
+        retry.onclick = () => $("form").requestSubmit();
+        status.append(" ",retry);
+      }
+      const failed = e.message.toLowerCase().includes("@" + b.toLowerCase() + ".");
+      $(failed ? "b" : "a").focus();
+    }
+  } finally {
+    legend?.removeAttribute("aria-busy");
+    if (n === serial) {
+      $("results").inert = false;
+      $("form").removeAttribute("aria-busy");
+      $("go").disabled = $("invite").disabled = false;
+      $("a").readOnly = $("b").readOnly = false;
+    }
+  }
+}
+function routeMarkup(login, path) {
+  const node = (a) =>
+    '<a class="node" href="https://github.com/' +
+    encodeURIComponent(a) +
+    '" target="_blank" rel="noopener">' +
+    image(a) +
+    "@" +
+    esc(a) +
+    "</a>";
+  const shortProof = (e) => {
+    const match = e.url.match(/^([^/]+\/[^/]+)\/(?:issues|pull)\/(\d+)/);
+    const text = match
+      ? match[1] + " #" + match[2]
+      : e.m === "Orgs"
+        ? "@" + e.t
+        : e.m === "Social"
+          ? e.t
+          : e.t;
+    return '<span class="inspect">' + esc(text) + "</span>";
+  };
+  const steps = path
+    .map(
+      (e, i) =>
+        '<button class="step" data-step="' +
+        i +
+        '"><span class="step-meta"><strong>' +
+        (e.counts ? workSummary(e) : modeLabel(e.m)) +
+        "</strong></span>" +
+        shortProof(e) +
+        "</button>" +
+        node(e.to),
+    )
+    .join("");
+
+  return node(login) + steps;
+}
+const source = (url, name) =>
+  '<a target="_blank" rel="noopener" href="' +
+  "https://github.com/" +
+  esc(url) +
+  '">' +
+  esc(name) +
+  "</a>";
+function evidence({ m, t, url, url2 }) {
+  const text =
+    m === "Orgs"
+      ? "Both publicly belong to @" + t
+      : m === "Files"
+        ? "Both edited " + t
+        : m === "DNA"
+          ? "Changed the same line in " + t
+          : t.replace(/([\w.-]+\/[\w.-]+)\/(?:pull|issues)\/(\d+)/, "$1 #$2");
+  return (
+    source(url, text) +
+    (url2
+      ? " · " +
+        source(
+          url2,
+          m === "Tags"
+            ? "Later comment"
+            : m === "Fixes"
+              ? "Issue"
+              : m === "DNA"
+                ? "Earlier commit"
+                : "Other source",
+        )
+      : "")
+  );
+}
+function bindSteps(r, path) {
+  r.querySelectorAll("[data-step]").forEach(
+    (btn) =>
+      (btn.onclick = () => {
+        const edge = path[+btn.dataset.step];
+        dialog(
+          "<h2>" +
+            (edge.workCount > 1 ? "Shared work" : modeLabel(edge.m)) +
+            "</h2><p>@" +
+            esc(edge.from) +
+            " → @" +
+            esc(edge.to) +
+            (edge.counts ? "</p><p>" + workSummary(edge) : "") +
+            "</p>" +
+            [edge, ...edge.examples]
+              .map(
+                (e) =>
+                  '<div class="proof">' +
+                  (edge.workCount > 1
+                    ? "<strong>" + modeLabel(e.m) + "</strong>"
+                    : "") +
+                  evidence(e) +
+                  "</div>",
+              )
+              .join("") +
+            (edge.workCount > 4 ? "<p>Showing four examples.</p>" : ""),
+        );
+      }),
+  );
+}
+const examples = [
+  ["defunkt", "Chris Wanstrath", "GitHub co-founder"],
+  ["ry", "Ryan Dahl", "Node.js creator"],
+  ["bagder", "Daniel Stenberg", "curl creator"],
+  ["brendaneich", "Brendan Eich", "JavaScript creator"],
+];
+let sampleIndex = 0;
+async function sample() {
+  const [id, name, role] = examples[sampleIndex];
+  $("refresh").disabled = true;
+  try {
+    const result = await fetch("/featured/" + id + ".json?linus=5").then((r) =>
+      r.json(),
+    );
+    const path = result.paths.torvalds;
+    if (!path?.length) return;
+    const box = $("samplePath");
+    box.innerHTML =
+      '<div class="sampleText">' +
+      esc(name) +
+      ", " +
+      esc(role) +
+      ' · <a id="example" href="/?a=' +
+      id +
+      '">' +
+      hops(path.length) +
+      '</a></div><div class="route">' +
+      routeMarkup(id, path) +
+      "</div>";
+    bindSteps(box, path);
+    $("sample").hidden = false;
+  } catch {
+    /* The example is optional. */
+  } finally {
+    $("refresh").disabled = false;
+  }
+}
+$("refresh").onclick = () => {
+  sampleIndex = (sampleIndex + 1) % examples.length;
+  sample();
+};
+function guessLink() {
+  const link = new URL(location.href);
+  link.searchParams.set("guess", "1");
+  return link.href;
+}
+
+function guessScreen(a) {
+  const screen = document.createElement("section");
+  screen.id = "guessScreen";
+  $("intro").before(screen);
+  $("intro").hidden = true;
+  const person = (id) => '<div>' + image(id) + '<strong>@' + esc(id) + '</strong></div>';
+  screen.innerHTML =
+    '<h1>How many hops?</h1>' +
+    '<div class="guessPair">' + person(a) + '<span aria-hidden="true">?</span>' + person(target) + '</div>' +
+    '<p>Each hop links two people through public GitHub activity. Guess the distance between these two.</p>' +
+    '<div class="choices">' + [1,2,3,4,5,6].map(n =>
+      '<button class="outline" aria-label="' + (n === 6 ? '6 or more hops' : hops(n)) + '" value="' + n + '">' +
+      n + (n === 6 ? '+' : '') + '</button>').join("") +
+    '</div><button class="guide" value="0">Just show me the path</button>';
+  screen.onclick = (event) => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    screen.remove();
+    $("intro").hidden = false;
+    run(a, Number(button.value), params.get("via"));
+  };
+}
+
+function verdict(guess, count) {
+  if (!guess) return "";
+  if (guess === count || (guess === 6 && count >= 6)) return "You got it!";
+  if (guess === 6) return "You guessed 6+. They’re closer than you thought.";
+  const gap = Math.abs(count - guess);
+  return "You guessed " + guess + ". " + (gap === 1 ? "Just one hop off!" : "Off by " + hops(gap) + ".");
+}
+
+function reveal(container) {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const entries = container.querySelectorAll(".route > *");
+  const interval = Math.min(95, 850 / Math.max(1, entries.length - 1));
+  entries.forEach((item, i) => {
+    item.style.setProperty("--delay", i * interval + "ms");
+    item.classList.add("arrive");
+  });
+  const score = container.querySelector("#answer em");
+  score.style.setProperty("--delay", (entries.length - 1) * interval + "ms");
+  score.classList.add("land");
+}
+
+function comparePaths(paths, selected) {
+  const rows = paths.map((path, i) => {
+    const edge = path.at(-1);
+    const proof = edge.counts ? workSummary(edge) : modeLabel(edge.m);
+    return '<button class="pathChoice" data-choice="' + i + '" aria-pressed="' +
+      (i === selected) + '">' + image(edge.from) +
+      '<span><strong>@' + esc(edge.from) + '</strong><small>' + esc(proof) +
+      '</small></span><b>' + hops(path.length) + '</b></button>';
+  });
+  dialog('<div class="compare"><h2>Compare paths</h2><p>Who connects you to ' +
+    esc(display(target)) + ' on the last hop?</p>' + rows.join("") + '</div>');
+  $("content").querySelectorAll(".pathChoice").forEach(button => {
+    button.onclick = () => {
+      $("modal").close();
+      const next = Number(button.dataset.choice);
+      if (next !== selected) show(paths[next], null);
+    };
+  });
+}
+
+function show(path, guess, switching = false) {
+  const sameEmpty = switching && !!$("noPath");
+  const sameResult = switching && !$("results").hidden;
+  const r = $("results");
+  const paths = [data.paths[target], ...(data.alternatives ?? [])];
+  const index = paths.indexOf(path);
+  const url = new URLSearchParams({ a: data.a, b: target });
+  if (index > 0) url.set("via", path.at(-1).from);
+  history.replaceState(null, "", "/?" + url);
+  refreshLegends();
+  if (!path) {
+    showForm();
+    track("empty");
+    const hint = data.noPublicOrgs
+      ? "We didn’t find a public route yet. Try someone you’ve worked with, or pick another developer below."
+      : "Try a teammate or pick another developer below. A new pull request could open your next path.";
+    const status = $("status");
+    status.innerHTML = '<div id="noPath"><svg aria-hidden="true" width="34" height="20" viewBox="0 0 34 20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="5" cy="10" r="4"/><path stroke-dasharray="3 3" d="M10 10h15"/><circle cx="29" cy="10" r="4"/></svg>' +
+      '<div><h2>No path to ' + esc(display(target)) + ' yet</h2><p>' + hint + '</p>' +
+      '<a id="firstIssue" href="https://goodfirstissue.dev/" target="_blank" rel="noopener">Find a good first issue ↗</a></div></div>';
+    $("firstIssue").onclick = () => track("issue_open");
+    if ($("legends").hidden) legends();
+    if (!sameEmpty) status.scrollIntoView({block:"nearest"});
+    return;
+  }
+  $("status").textContent = "";
+  $("intro").hidden = true;
+  r.hidden = false;
+  if (!sameResult) r.after($("legends"));
+  legends();
+  document.body.classList.add("answered");
+  const visiting = openedResult || guess !== null;
+  const reset = '<button id="again">' + (visiting ? "Try my username" : "Edit usernames") + '</button>';
+  beep();
+  const message = guess !== null ? verdict(guess, path.length) : !path.length
+    ? "That’s the same GitHub account."
+    : beat === null
+      ? ""
+      : beat === path.length
+        ? "You tied your friend!"
+        : hops(Math.abs(path.length - beat)) +
+          (path.length < beat
+            ? " closer than your friend!"
+            : " more than your friend.");
+  r.innerHTML =
+    '<div class="summary"><div class="handle">@' +
+    esc(data.a) +
+    '</div><h2 id="answer" tabindex="-1"><em>' +
+    hops(path.length) +
+    "</em> to " + esc(display(target)) + "</h2>" +
+    (message ? "<p>" + message + "</p>" : "") +
+    (data.partial
+      ? "<p>GitHub returned only part of the activity.</p>"
+      : "") +
+    '<div class="resultActions">' +
+    (visiting ? '<button class="primary" id="tryMine">How close am I?</button>' : "") +
+    '<button class="' + (visiting ? 'outline' : 'primary') + '" id="share">Share result</button>' +
+    (visiting ? "" : reset) + '</div>' +
+    (paths.length > 1 && guess === null && beat === null
+      ? '<button id="different">Compare ' + paths.length + ' paths <span aria-hidden="true">→</span></button>' : "") +
+    '</div><div class="trailCard"><div class="route">' +
+    routeMarkup(data.a, path) +
+    "</div>" +
+    (path.length
+      ? '<div class="tip">Select a connection to see the evidence.</div>'
+      : "") +
+    "</div>";
+  bindSteps(r, path);
+  $("share").onclick = () => share(path);
+  if ($("different")) $("different").onclick = () => comparePaths(paths, index);
+  if (!switching) reveal(r);
+  if (data.progress) {
+    const items = awards(data.progress);
+    const button = document.createElement("button");
+    button.className = "awardLink";
+    button.id = "awards";
+    const earned = items.filter(item => item.earned);
+    button.textContent = earned.length ? "★ " + earned.length + " earned" : "Achievements";
+    button.setAttribute("aria-label", "Achievements for @" + data.a + ", " + earned.length + " earned on this graph");
+    button.onclick = () => showCollection(dialog,data.a,items);
+    r.querySelector(".summary").append(button);
+  }
+  ($("again") || $("tryMine")).onclick = () => {
+    history.replaceState(null, "", visiting ? "/?b=" + encodeURIComponent(target) : "/");
+    showForm();
+    if (!visiting && $("sample").hidden) sample();
+    if ($("legends").hidden) legends();
+    resetPrompt();
+    if (visiting) {
+      title.textContent = "How close are you to @" + target + "?";
+      description.textContent = "Enter your GitHub username to find out.";
+    }
+    $("a").value = visiting ? "" : data.a;
+    refreshLegends();
+    $(visiting ? "a" : "b").focus();
+    scrollTo(0, 0);
+  };
+  if (!sameResult || $("answer").getBoundingClientRect().top < 0) {
+    $("answer").focus({ preventScroll: true });
+    scrollTo(0, 0);
+  }
+}
+// Fetch only the visible portraits, on demand. Never block sharing on an avatar.
+function portrait(login) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.referrerPolicy = "no-referrer";
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = "https://avatars.githubusercontent.com/" + encodeURIComponent(login) + "?size=400";
+  });
+}
+
+function share(path) {
+  track("share_open");
+  const all = [data.a, ...path.map(e => e.to)];
+  const names = all.length > 7 ? [...all.slice(0, 3), "…", ...all.slice(-3)] : all;
+  const portraits = new Map();
+  const url = location.href;
+  const challenge = "@" + data.a + " is " + hops(path.length) + " from " +
+    display(target) + ". How close are you?\n" + location.origin + "/?" +
+    new URLSearchParams({ b: target, beat: path.length });
+  const question = "How many GitHub hops from @" + data.a + " to " + display(target) + "?";
+  const caption = all.map(a => "@" + a).join(" → ") + "\n" +
+    hops(path.length) + " on GitHop\n" + url;
+  const canCopy = window.ClipboardItem && navigator.clipboard?.write;
+  dialog(
+    '<div class="shareSheet"><h2>Share</h2>' +
+    (path.length ? '<div class="shareModes"><button id="routeMode">Show the path</button>' +
+      '<button id="guessMode">Let friends guess</button></div>' : "") +
+    '<canvas id="preview" role="img" width="1200" height="630"></canvas>' +
+    '<div class="designs" aria-label="Card design" role="group">' +
+    ["Ticket","Transit"].map(name => '<button data-design="'+name+'">'+name+'</button>').join("") +
+    '</div>' +
+    '<div class="shareRow">' +
+    (canCopy ? '<button class="primary" id="imageCopy">Copy image</button>' : '') +
+    '<button class="'+(canCopy ? 'outline' : 'primary')+'" id="link">Copy link</button>' +
+    (navigator.share ? '<button id="native" class="outline">Share…</button>' : '') +
+    '<a class="outline" id="save" title="Save image" aria-label="Save image">' +
+    '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg></a></div>' +
+    '<div class="shareFoot"><span>Save a PNG to post anywhere.</span><details><summary>More options</summary>' +
+    '<button id="postText">Copy text for X</button><button id="caption">Copy caption</button><button id="copy">Copy challenge</button>' +
+    '<button id="inviteMe">Invite a friend to reach @' + esc(data.a) + '</button></details></div></div>'
+  );
+  const preview = $("preview");
+  const secretUrl = guessLink();
+  const save = $("save");
+  let guessing = false, design = "Ticket";
+  const styles = $("content").querySelectorAll("[data-design]");
+  for (const button of styles) button.onclick = () => {
+    design = button.dataset.design;
+    if (canCopy) $("imageCopy").textContent = "Copy image";
+    draw();
+  };
+  const destination = () => guessing ? secretUrl : url;
+  const message = () => guessing ? question + "\n" + secretUrl : caption;
+  function draw() {
+    if (!preview.isConnected) return;
+    paintCard(preview, names, path.length, portraits, guessing,
+      Math.max(1, Math.round(preview.clientWidth * Math.max(2, devicePixelRatio))), design);
+    for (const button of styles) button.setAttribute("aria-pressed",button.dataset.design === design);
+    preview.setAttribute("aria-label", guessing ? question : hops(path.length) + " · " + all.join(" → "));
+    save.download = "GitHop-" + data.a + "-" + target + "-" + design + (guessing ? "-guess" : "") + ".png";
+  }
+  function select(mode) {
+    guessing = mode;
+    if (path.length) {
+      $("routeMode").setAttribute("aria-pressed", !mode);
+      $("guessMode").setAttribute("aria-pressed", mode);
+    }
+    $("copy").hidden = mode;
+    $("inviteMe").hidden = mode;
+    $("link").textContent = mode ? "Copy guess link" : "Copy link";
+    $("caption").textContent = "Copy caption";
+    $("postText").textContent = "Copy text for X";
+    if (canCopy) $("imageCopy").textContent = "Copy image";
+    draw();
+  }
+  if (path.length) {
+    $("routeMode").onclick = () => select(false);
+    $("guessMode").onclick = () => select(true);
+  }
+  function exportPNG() {
+    const canvas = document.createElement("canvas");
+    paintCard(canvas, names, path.length, portraits, guessing, 2400, design);
+    return canvas.toDataURL("image/png");
+  }
+  save.href = "#";
+  save.onclick = () => { save.href = exportPNG(); };
+  const resize = new ResizeObserver(draw);
+  resize.observe(preview);
+  $("modal").addEventListener("close", () => resize.disconnect(), { once: true });
+  select(false);
+  document.fonts.ready.then(draw);
+  for (const name of names) {
+    if (name === "…") continue;
+    portrait(name).then((img) => {
+      if (!img || !preview.isConnected || !$("modal").open) return;
+      portraits.set(name, img);
+      draw();
+    });
+  }
+  function file() {
+    return new File([Uint8Array.from(atob(exportPNG().split(",")[1]), c => c.charCodeAt(0))],
+      $("save").download, { type: "image/png" });
+  }
+  if ($("native")) $("native").onclick = async () => {
+    const files = [file()];
+    const payload = navigator.canShare?.({ files }) ? { files, text: message() } :
+      { text: guessing ? question : hops(path.length) + " to " + display(target), url: destination() };
+    try {
+      await navigator.share(payload);
+    } catch (error) {
+      if (error.name !== "AbortError") $("link").focus();
+    }
+  };
+  if (canCopy) $("imageCopy").onclick = async () => {
+    const button = $("imageCopy");
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": file() })]);
+      button.textContent = "Copied ✓";
+    } catch {
+      button.textContent = "Save image";
+      save.click();
+    }
+  };
+  $("inviteMe").onclick = () => invite(data.a);
+  $("postText").onclick = () => {
+    // GitHub handles may belong to unrelated people on X.
+    const person = target.toLowerCase() === "torvalds" ? "Linus Torvalds" : target;
+    const text = guessing
+      ? "How many hops do you think separate " + data.a + " and " + person + " on GitHub?"
+      : data.a + " → " + person + " in " + hops(path.length) + " on GitHub. How close are you?";
+    copy($("postText"), text + " #GitHop");
+  };
+  $("caption").onclick = () => copy($("caption"), message());
+  $("link").onclick = () => copy($("link"), destination());
+  $("copy").onclick = () => copy($("copy"), challenge);
+}
+
+const login = params.get("a") || params.get("linus");
+let openedResult = Boolean(login);
+if (login && params.get("guess") === "1" && valid(clean(login)) && valid(target)
+  && clean(login).toLowerCase() !== target.toLowerCase()) {
+  resetPrompt();
+  guessScreen(clean(login));
+} else if (login) run(login, null, params.get("via"));
+else if (!params.has("b") && beat === null) { legends(); sample(); }

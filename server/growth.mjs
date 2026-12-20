@@ -1,0 +1,313 @@
+import { excluded } from "../public/accounts.js";
+
+const dayMs=86400000;
+const dailyCalls=500, jobInterval=30000, pendingLimit=256;
+const publicName = name => typeof name==="string" && /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i.test(name);
+const userAccount = user => user?.type==="User" && Number.isSafeInteger(user.id) && user.id>0 &&
+  publicName(user.login) && !excluded(user.login);
+
+// A key identifies one public list, organization or thread. No account pair,
+// arbitrary URL, route, or proposed relationship is accepted.
+function threadKey(name) {
+  if(typeof name!=="string")return;
+  const match=/^([^/]+)\/([\w.-]{1,100})\/(issues|pull)\/([1-9]\d{0,9})$/i.exec(name);
+  if(!match || !publicName(match[1]) || /^\.+$/.test(match[2]))return;
+  return {repo:match[1]+"/"+match[2],pull:match[3].toLowerCase()==="pull",number:Number(match[4])};
+}
+
+export function verifiedThread(path,item,comments){
+  const key=threadKey(path);
+  const owner=item?.user;
+  if(!key || !userAccount(owner) || !Number.isSafeInteger(item.id) || item.id<=0 ||
+    item.number!==key.number || item.html_url?.toLowerCase()!=="https://github.com/"+path ||
+    (key.pull ? item.base?.repo?.private!==false || item.base.repo.full_name?.toLowerCase()!==key.repo :
+      item.pull_request || item.repository_url?.toLowerCase()!=="https://api.github.com/repos/"+key.repo))return [];
+  const seen=new Set(), links=[];
+  function add(writer,mode,commentId){
+    if(!userAccount(writer) || writer.id===owner.id || writer.login.toLowerCase()===owner.login.toLowerCase() ||
+       seen.has(writer.id) || links.length>=12)return;
+    seen.add(writer.id);
+    links.push({owner:owner.login,writer:writer.login,mode,path,ids:[owner.id,writer.id,item.id,commentId]});
+  }
+  if(key.pull && item.merged===true && item.merged_at)add(item.merged_by,"Reviews",null);
+  for(const comment of comments.slice(0,100)){
+    if(!Number.isSafeInteger(comment?.id) || comment.id<=0 ||
+       comment.html_url!==item.html_url+"#issuecomment-"+comment.id ||
+       comment.issue_url?.toLowerCase()!=="https://api.github.com/repos/"+key.repo+"/issues/"+key.number)continue;
+    add(comment.user,key.pull?"PRs":"Issues",comment.id);
+  }
+  return links;
+}
+
+// The client cannot specify actors, evidence, a URL, or a score. Reconstruct
+// relationships from GitHub's public event records, never issue body text.
+export function verifiedDiscussions(org,events) {
+  const links=[], seen=new Set();
+  for(const e of events.slice(0,100)){
+    if(e?.type!=="IssueCommentEvent" || e.public!==true || e.payload?.action!=="created" ||
+        e.org?.login?.toLowerCase()!==org || !Number.isSafeInteger(e.org.id))continue;
+    const {issue,comment}=e.payload;
+    const owner=issue?.user, writer=comment?.user;
+    if(!userAccount(owner) || !userAccount(writer) || owner.id===writer.id || owner.login.toLowerCase()===writer.login.toLowerCase() ||
+       e.actor?.id!==writer.id || writer.login.toLowerCase()!==e.actor.login?.toLowerCase())continue;
+    const name=e.repo?.name;
+    if(!Number.isSafeInteger(e.repo?.id) || !/^[\w-]+\/[\w.-]+$/.test(name) ||
+       name.split("/")[0].toLowerCase()!==org || !Number.isSafeInteger(issue.id) ||
+       !Number.isSafeInteger(issue.number) || !Number.isSafeInteger(comment.id))continue;
+    const type=issue.pull_request?"pull":"issues";
+    const path=name+"/"+type+"/"+issue.number;
+    if(issue.html_url!=="https://github.com/"+path ||
+       comment.html_url!==issue.html_url+"#issuecomment-"+comment.id)continue;
+    const key=issue.id+"/"+writer.id;
+    if(seen.has(key))continue;
+    seen.add(key);
+    links.push({owner:owner.login,writer:writer.login,ids:[owner.id,writer.id,e.repo.id,issue.id,comment.id],
+      mode:type==="pull"?"PRs":"Issues",path});
+    if(links.length===12)break;
+  }
+  return links;
+}
+
+function listKey(key){
+  if(typeof key!=="string")return;
+  const match=/^(followers|following|members)\/([^/]+)$/.exec(key);
+  if(!match || !publicName(match[2]) || (match[1]!=="members" && excluded(match[2])))return;
+  return {kind:match[1],name:match[2]};
+}
+
+function listLinks(list,anchor,users){
+  if(!Array.isArray(users))throw Error("missing page");
+  const seen=new Set(), links=[];
+  for(const user of users.slice(0,100)){
+    if(!userAccount(user)||seen.has(user.id)||user.id===anchor?.id||
+       user.login.toLowerCase()===list.name)continue;
+    seen.add(user.id);
+    if(list.kind==="members"){
+      links.push({mode:"Orgs",org:list.name,member:user.login,ids:[user.id]});
+    }else{
+      // The person followed can travel to their follower, never the reverse.
+      const [from,to]=list.kind==="followers"?[anchor,user]:[user,anchor];
+      links.push({mode:"Social",owner:from.login,writer:to.login,ids:[from.id,to.id]});
+    }
+  }
+  return links;
+}
+
+function callCost(key){
+  return threadKey(key) || /^(following|followers)\//.test(key) ? 2 : 1;
+}
+
+// Estimated new ordered pairs per previously disconnected person. A new
+// incoming edge inherits the anchor's downstream reach, and vice versa.
+// Project reach is only a proxy until GitHub identifies the participants.
+export function estimatedGain(key,index){
+  const list=listKey(key), thread=threadKey(key);
+  const lookup=list ? (list.kind==="members"?key:"user/"+list.name) :
+    thread ? "repo/"+thread.repo : "members/"+key;
+  const [up,down]=index[lookup]??[1,1];
+  const gain=list?.kind==="following"?down:list?.kind==="followers"?up:up+down;
+  return gain/callCost(key);
+}
+
+export async function learnedProfiles(db,now=Date.now()){
+  // Reserve space for short-lived rosters independently of thread expiry.
+  const day=Math.floor(now/dayMs);
+  const byAuthor=new Map();
+  // Limit both D1 response size and browser graph growth. Favor recent,
+  // useful samples and keep each resource whole. Never page by visitor.
+  for(const [category,limit] of [["discussion",384],["list",128]]){
+    let remaining=category==="discussion"?640000:860000;
+    for(let offset=0;offset<limit;offset+=32){
+      const {results}=await db.prepare(`SELECT payload FROM org_samples
+        WHERE state='verified' AND category=? AND expires>?
+        ORDER BY expires DESC,gain DESC,rowid DESC LIMIT 32 OFFSET ?`)
+        .bind(category,day,offset).all();
+      for(const row of results){
+        const links=JSON.parse(row.payload);
+        // Public handles and paths are ASCII. Allow for profile wrappers,
+        // repeated labels and the second copy of the evidence URL.
+        const size=links.reduce((n,l)=>n+108+(l.owner?.length||0)*2+(l.writer?.length||0)*4+
+          (l.path?.length||0)*2+(l.org?.length||0)*2+(l.member?.length||0),0);
+        if(size>remaining)continue;
+        remaining-=size;
+        for(const link of links)addLink(link);
+      }
+      if(results.length<32 || remaining<128)break;
+    }
+  }
+  function addLink(link){
+    const {owner,writer,mode,path,ids}=link;
+    if(mode==="Orgs"){
+      if(excluded(link.member))return;
+      if(!byAuthor.has(link.member))byAuthor.set(link.member,{a:link.member,learned:true,groups:[],edges:[]});
+      byAuthor.get(link.member).groups.push(["Orgs",link.org,"orgs/"+link.org+"/people"]);
+      return;
+    }
+    if(excluded(owner)||excluded(writer))return;
+    if(!byAuthor.has(writer))byAuthor.set(writer,{a:writer,learned:true,groups:[],edges:[]});
+    if(mode==="Social"){
+      byAuthor.get(writer).edges.push([owner,writer,mode,"@"+writer+" follows @"+owner,writer+"?tab=following"]);
+      return;
+    }
+    const merged=mode==="Reviews";
+    byAuthor.get(writer).edges.push([owner,writer,mode,(merged?"Merged ":"Commented on ")+path,
+      merged?path:path+"#issuecomment-"+ids.at(-1)]);
+  }
+  return [...byAuthor.values()];
+}
+
+let nextCheck=0;
+const recentlySeen=new Set();
+let localWindow=0;
+// Dedicated OAuth app credentials for public data only. No user token,
+// OAuth sign-in, or client-visible configuration is needed.
+export function publicGithub(env,send=fetch) {
+  const id=env.GITHUB_OAUTH_CLIENT_ID, secret=env.GITHUB_OAUTH_CLIENT_SECRET;
+  if(!id || !secret)return send;
+  return (url,options)=>{
+    const dest=new URL(url);
+    if(dest.origin!=="https://api.github.com" || !/^\/(orgs|repos|users)\//.test(dest.pathname))
+      throw Error("Invalid public API endpoint");
+    const headers=new Headers(options.headers);
+    headers.set("Authorization","Basic "+btoa(id+":"+secret));
+    return send(url,{...options,headers,redirect:"manual"});
+  };
+}
+
+export async function suggestOrg(req,db,ctx,request=fetch,reach) {
+  const url=new URL(req.url);
+  if(req.method!=="POST"||url.search||req.headers.get("origin")!==url.origin ||
+    req.headers.get("sec-fetch-site")==="cross-site" || req.headers.get("dnt")==="1" ||
+    req.headers.get("sec-gpc")==="1" || req.headers.get("content-type")!=="application/json")
+    return new Response(null,{status:403});
+  if(Number(req.headers.get("content-length"))>160)return new Response(null,{status:413});
+  const raw=await req.text();
+  let name;
+  try{name=JSON.parse(raw)}catch{}
+  if(raw.length>160||(!publicName(name)&&!threadKey(name)&&!listKey(name)))return new Response(null,{status:400});
+  const org=name.toLowerCase(), now=Date.now();
+  if(now>=localWindow){recentlySeen.clear();localWindow=now+30000;}
+  if(!recentlySeen.has(org)&&recentlySeen.size<pendingLimit){
+    recentlySeen.add(org);
+    ctx.waitUntil(queueOrg(db,org,now,request,reach).catch(()=>{recentlySeen.delete(org)}));
+  }
+  return new Response(null,{status:204});
+}
+
+export async function queueOrg(db,org,now=Date.now(),request=fetch,reach){
+  const day=Math.floor(now/dayMs);
+  // One row per public resource. A duplicate never increments popularity.
+  await db.prepare(`INSERT INTO org_samples(org,state,expires,payload)
+    SELECT ?,'pending',?,'[]' WHERE (SELECT count(*) FROM org_samples WHERE state='pending' AND expires>?)<${pendingLimit}
+    ON CONFLICT(org) DO UPDATE SET state='pending',expires=excluded.expires,payload='[]',items=0,gain=0
+    WHERE org_samples.expires<=?`).bind(org,day+7,day,day).run();
+  if(now<nextCheck)return;
+  nextCheck=now+jobInterval;
+  try {
+    const until=await drainOne(db,now,request,reach);
+    if(until)nextCheck=until;
+  } catch(e){nextCheck=now+jobInterval;throw e;}
+}
+
+// A single atomic D1 reservation protects the whole deployment. Idle days
+// run no jobs. A busy day can use at most 500 GitHub calls across isolates.
+export async function drainOne(db,now=Date.now(),request=fetch,reach=()=>({})){
+  const day=Math.floor(now/dayMs);
+  const budget=await db.prepare("SELECT day,used,next FROM org_budget WHERE slot=1").first();
+  const left=dailyCalls-(budget?.day===day?budget.used:0);
+  if(left<=0 || now+jobInterval>=(day+1)*dayMs)return Math.max(budget?.next??0,(day+1)*dayMs);
+  if(budget?.next>now)return budget.next;
+  const {results}=await db.prepare("SELECT org,expires FROM org_samples WHERE state='pending' AND expires>? ORDER BY expires,random() LIMIT ?").bind(day,pendingLimit).all();
+  const jobs=results.filter(row=>callCost(row.org)<=left);
+  if(!jobs.length)return;
+  const index=await reach();
+  // Each day of waiting is worth three doublings of estimated gain.
+  const score=row=>Math.log2(1+estimatedGain(row.org,index))+3*(day+7-row.expires);
+  jobs.sort((a,b)=>score(b)-score(a));
+  const key=jobs[0].org, thread=threadKey(key), list=listKey(key);
+  // Reserve both reads up front. On failure a crashed isolate may waste a
+  // slot, but can never spend an unreserved call. Refund unused reads below.
+  const reserved=callCost(key), next=now+jobInterval;
+  const claim=await db.prepare(`INSERT INTO org_budget(slot,day,used,next,outcome) VALUES(1,?,?,?,'checking')
+    ON CONFLICT(slot) DO UPDATE SET day=excluded.day,next=excluded.next,outcome=excluded.outcome,
+    used=CASE WHEN org_budget.day=excluded.day THEN org_budget.used+excluded.used ELSE excluded.used END
+    WHERE org_budget.next<=? AND (org_budget.day<excluded.day OR org_budget.used+excluded.used<=${dailyCalls}) RETURNING used`)
+    .bind(day,reserved,next,now).first();
+  if(!claim)return;
+  let calls=0, phase="database", until=next, outcome;
+  async function finish(status){
+    if(status.endsWith("-error") || /^github-5/.test(status))until=Math.max(until,now+300000);
+    await db.prepare("UPDATE org_budget SET next=?,outcome=?,used=used-? WHERE slot=1 AND next=?")
+      .bind(until,status,reserved-calls,next).run();
+    return until;
+  }
+  async function read(path){
+    if(calls>=reserved)throw Error("budget");
+    phase="network";
+    calls++;
+    const res=await request("https://api.github.com/"+path,{
+      headers:{"User-Agent":"GitHop-public-index","Accept":"application/vnd.github+json"},
+      redirect:"manual",signal:AbortSignal.timeout(8000)
+    });
+    phase="response";
+    if(res.status===403||res.status===429){
+      const reset=Number(res.headers.get("x-ratelimit-reset"))*1000 || 0;
+      const retry=Number(res.headers.get("retry-after")) || 0;
+      until=Math.max(now+3600000,reset,now+retry*1000);
+      const limited=res.status===429 || res.headers.get("x-ratelimit-remaining")==="0" ||
+        res.headers.has("retry-after") || /rate limit/i.test((await res.json().catch(()=>({})))?.message??"");
+      outcome=limited?"rate-limited":"github-403";
+      throw Error("defer");
+    }
+    if(!res.ok){
+      outcome="github-"+res.status;
+      if([301,302,404,410,422].includes(res.status))return null;
+      throw Error("defer");
+    }
+    return res.json();
+  }
+  try {
+    await db.prepare("DELETE FROM org_samples WHERE expires<=?").bind(day).run();
+    let links=[];
+    if(list?.kind==="members"){
+      const members=await read("orgs/"+list.name+"/public_members?per_page=100");
+      if(members)links=listLinks(list,null,members);
+    }else if(list){
+      const anchor=await read("users/"+list.name);
+      if(userAccount(anchor) && anchor.login.toLowerCase()===list.name){
+        const users=await read("users/"+list.name+"/"+list.kind+"?per_page=100");
+        if(users)links=listLinks(list,anchor,users);
+      }
+    }else if(thread){
+      const base="repos/"+thread.repo+"/";
+      const item=await read(base+(thread.pull?"pulls/":"issues/")+thread.number);
+      if(item && userAccount(item.user)){
+        const comments=item.comments===0 ? [] :
+          await read(base+"issues/"+thread.number+"/comments?per_page=100");
+        if(comments)links=verifiedThread(key,item,comments);
+      }
+    }else if(publicName(key)){
+      const events=await read("orgs/"+key+"/events?per_page=100");
+      if(events)links=verifiedDiscussions(key,events);
+    }else return finish("invalid");
+    phase="database";
+    const state=links.length?"verified":"empty";
+    const lifetime=links.length && !list ? 30 : 7;
+    const gain=Math.round(estimatedGain(key,index)*links.length);
+    await db.prepare("UPDATE org_samples SET state=?,expires=?,payload=?,items=?,category=?,gain=? WHERE org=? AND state='pending'")
+      .bind(state,day+lifetime,JSON.stringify(links),links.length,list?"list":"discussion",gain,key).run();
+    return finish(outcome??state);
+  } catch {
+    return finish(outcome??phase+"-error");
+  }
+}
+
+export async function growthStatus(db,now=Date.now()){
+  const day=Math.floor(now/dayMs);
+  const budget=await db.prepare("SELECT used,day,outcome,next FROM org_budget WHERE slot=1").first();
+  const counts=await db.prepare(`SELECT count(*) FILTER(WHERE state='pending') AS pending,
+    count(*) FILTER(WHERE state='verified') AS verified,
+    coalesce(sum(items) FILTER(WHERE state='verified'),0) AS activeRecords FROM org_samples WHERE expires>?`).bind(day).first();
+  const wait=budget?.day===day && budget.used>=dailyCalls ? Math.max(budget.next,(day+1)*dayMs) : budget?.next;
+  return {dailyLimit:dailyCalls,...(counts.pending ? {retryAfterMinutes:Math.max(0,Math.ceil(((wait??0)-now)/60000))} : {}),requestsToday:budget?.day===day?budget.used:0,lastCheck:budget?.outcome??"none",...counts};
+}

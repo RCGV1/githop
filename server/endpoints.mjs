@@ -1,0 +1,90 @@
+import {connectors} from "./connectors.mjs";
+import {intake} from "./intake.mjs";
+import {suggestOrg,publicGithub,growthStatus} from "./growth.mjs";
+import {latestHop,hopFeed} from "./hop-sync.mjs";
+
+// Public responses have a fixed set of cache keys. Never cache visitor queries,
+// submissions, cookies or headers. Concurrent misses share a single D1 read.
+const responseSlots=new Map();
+const minuteLoad=new Map();
+async function sharedRead(key,ttl,load){
+  const now=Date.now(), slot=responseSlots.get(key);
+  if(slot && slot.until>now)return slot.body;
+  const body=Promise.resolve().then(load);
+  responseSlots.set(key,{until:now+ttl,body});
+  try{return await body}
+  catch(e){if(responseSlots.get(key)?.body===body)responseSlots.delete(key);throw e}
+}
+function busy(route,max){
+  const minute=Math.floor(Date.now()/60000);
+  let state=minuteLoad.get(route);
+  if(state?.minute!==minute){state={minute,used:0};minuteLoad.set(route,state)}
+  return ++state.used>max;
+}
+export const apiPaths=new Set(["/connectors","/events","/inquiries","/project-hint","/hop-status","/hop-index"]);
+export async function serveApi(req,env,ctx,reach){
+  const {origin,pathname:path,search,searchParams}=new URL(req.url);
+  const empty=status=>new Response(null,{status});
+  const limited=()=>new Response(null,{status:429,headers:{"Retry-After":"60"}});
+  const json=(body,seconds)=>new Response(body,{headers:{
+    "Content-Type":"application/json","Cache-Control":"private, max-age="+seconds,
+    "X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer"}});
+  if(!apiPaths.has(path))return empty(404);
+  if(search.length>128)return empty(400);
+  if(req.method==="GET"){
+    if(path==="/connectors"){
+      for(const key of searchParams.keys()){
+        if(!["login","period"].includes(key)||searchParams.getAll(key).length!==1)return empty(400);
+      }
+      const period=searchParams.get("period")??"week";
+      if(searchParams.has("login")||!["all","week","month"].includes(period)){
+        if(busy("lookup",600))return limited();
+        return connectors(req,env.DB);
+      }
+      const rows=await sharedRead("board/"+period,300000,async()=>{
+        const result=await connectors(req,env.DB);
+        return result.text();
+      });
+      return json(rows,120);
+    }
+    if(search)return empty(400);
+    if(path==="/hop-index")return json(await sharedRead("feed",60000,()=>hopFeed(env.DB)),300);
+    if(path==="/hop-status")return json(await sharedRead("status",30000,async()=>JSON.stringify({
+      mode:"on-demand",snapshot:await latestHop(env.DB),growth:await growthStatus(env.DB)
+    })),30);
+    return empty(405);
+  }
+  if(req.method!=="POST"||path.startsWith("/hop-"))return empty(405);
+  if(search || req.headers.get("origin")!==origin || req.headers.get("sec-fetch-site")==="cross-site")return empty(403);
+  if(req.headers.get("content-type")!=="application/json")return empty(415);
+  const maxBytes={"/inquiries":8192,"/events":96,"/project-hint":160,"/connectors":64}[path];
+  const length=Number(req.headers.get("content-length"));
+  if(!Number.isSafeInteger(length)||length<1||length>maxBytes||!req.body)return empty(413);
+  if(req.headers.has("content-encoding"))return empty(415);
+  if(env.GITHOP_STATS==="off" && (path==="/events"||path==="/connectors"))return empty(204);
+  if(path!=="/inquiries" && (req.headers.get("sec-gpc")==="1"||req.headers.get("dnt")==="1"))return empty(204);
+  // Best-effort protection per warm worker, separate from the atomic GitHub cap.
+  const ceiling={"/inquiries":30,"/events":6000,"/connectors":6000,"/project-hint":600}[path];
+  if(busy(path,ceiling))return limited();
+  if(path==="/project-hint" && env.GITHOP_VERIFY==="off")return empty(204);
+  // Bound actual bytes even on transports that do not enforce Content-Length.
+  const reader=req.body.getReader(), bytes=new Uint8Array(length);
+  let used=0;
+  try{
+    while(true){
+      const {value,done}=await reader.read();
+      if(done)break;
+      if(used+value.byteLength>length){await reader.cancel();return empty(413)}
+      bytes.set(value,used);
+      used+=value.byteLength;
+    }
+    if(used!==length)return empty(400);
+    const raw=new TextDecoder("utf-8",{fatal:true}).decode(bytes);
+    req=new Request(req.url,{method:"POST",headers:req.headers,body:raw});
+  }catch{return empty(400)}
+  if(path==="/project-hint"){
+    return suggestOrg(req,env.DB,ctx,publicGithub(env),reach);
+  }
+  if(path==="/connectors")return connectors(req,env.DB);
+  return empty(await intake(path,await req.text(),(q,args)=>env.DB.prepare(q).bind(...args).run()));
+}

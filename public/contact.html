@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Sponsor GitHop</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <script src="/theme.js"></script>
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/contact.css" />
+    <script type="module" src="/contact.js"></script>
+  </head>
+  <body>
+    <header>
+      <nav>
+        <a class="logo" href="/"
+          ><svg
+            aria-hidden="true"
+            viewBox="0 0 32 32"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="3"
+          >
+            <path d="M7 6v21m0-5C7 13 25 20 25 6" />
+            <circle cx="7" cy="6" r="4" fill="var(--paper)" />
+            <circle cx="7" cy="26" r="4" fill="var(--paper)" />
+            <circle cx="25" cy="6" r="5" stroke="none" fill="var(--accent)" /></svg
+          >GitHop</a
+        ><a href="/">Back to search</a>
+        <button id="theme" class="square" aria-label="Change theme"></button>
+      </nav>
+    </header>
+    <main>
+      <section id="sponsor">
+        <div class="story">
+          <h1>Sponsor GitHop</h1>
+          <p>Your logo appears alongside other sponsors in the search footer, on the leaderboard and here. Each logo links to its sponsor’s site for 30 days.</p>
+          <p>We’ll send you a report with views and clicks for your logo. Sponsorship has no effect on routes or rankings.</p>
+          <div id="contactPartner" hidden></div>
+        </div>
+        <div class="panel">
+          <h2>Get in touch</h2>
+          <p>Tell us about your project and preferred month. We’ll reply with availability and pricing.</p>
+          <form id="inquiry">
+            <label
+              >Work email<input
+                required
+                maxlength="254"
+                autocomplete="email"
+                type="email"
+                name="email"
+                placeholder="you@example.com"
+            /></label>
+            <label
+              >Team or project<input
+                required
+                maxlength="100"
+                autocomplete="organization"
+                name="team"
+                placeholder="Your organization"
+            /></label>
+            <label
+              >Message<textarea
+                required
+                maxlength="1200"
+                rows="4"
+                name="message"
+                placeholder="When would you like to sponsor GitHop?"
+              ></textarea>
+            </label>
+            <button class="primary">Send inquiry</button>
+            <div role="status" id="notice"></div>
+          </form>
+          <p class="fine">
+            Your message goes to our private inbox. We’ll use your email to
+            reply. <a href="#privacy">Privacy</a>
+          </p>
+        </div>
+      </section>
+      <section id="privacy">
+        <h2>Privacy</h2>
+        <p>
+          GitHop counts visits, searches, sponsor views and clicks and selected button clicks by
+          day. These counts contain no usernames, search terms, IP addresses or
+          visitor IDs. We respect Global Privacy Control and Do Not Track.
+          Preferences stay in your browser.
+        </p>
+        <p>
+          “Help improve GitHop’s connection database and leaderboard” is on by default. Uncheck it under the search form or
+          in Community stats to stop future reports. Global Privacy Control,
+          Do Not Track and the site opt-out override this preference.
+          For searches you submit, intermediate GitHub handles are sent in
+          separate requests after short random delays. They could still be
+          correlated by timing. Reports omit the endpoints and visitor IDs.
+          GitHop stores daily counts by handle. Your browser keeps a local
+          list of reported handles for the daily limit and replaces it on
+          your next visit after the UTC day ends. Visitors can check totals from
+          completed UTC days, shown in tens starting at 10. Turning off
+          reporting leaves previously counted totals in place.
+        </p>
+        <p>
+          The same checkbox lets your browser suggest one public GitHub issue,
+          pull request, organization or follow list found during your search,
+          even when there’s no path. A follow suggestion names one account
+          other than the two you searched for. The server checks its public
+          followers or following list. The browser remembers up to three suggestions per
+          UTC day until your next visit after that day ends. Public activity
+          can reveal who was involved. Timing may also link suggestions to counts.
+        </p>
+        <p>
+          GitHop queues each suggestion once without a search pair, visitor
+          ID or submission count. The server checks GitHub’s public activity
+          independently. It saves public account names, numeric evidence IDs
+          and thread links. Follow lists and public memberships stay in use
+          for seven days, discussion links for up to 30 days. Pending and empty
+          suggestions expire after seven days. Later processing clears expired rows.
+          Suggestions and imports do not add points to the leaderboard.
+        </p>
+        <p>
+          Your browser calculates routes locally. For accounts without a
+          precomputed route, it requests public data directly from GitHub,
+          including public organization rosters, discussions and a search for merged PRs by up to eight followers. GitHub receives those
+          requests and hosts profile images. Your browser reuses public
+          connection details for six hours and clears expired entries on the
+          next lookup. Clear site data to remove them sooner. Shared result
+          links include usernames. Our hosting provider processes requests to
+          deliver the site and limit abuse. Sponsors only receive aggregate
+          activity totals.
+        </p>
+        <p>
+          Inquiries are kept separately. Visits trigger deletion of messages
+          over 90 days old. To request removal of a profile or message, use this
+          form and enter “Privacy” as your team.
+        </p>
+        <button id="optout" class="outline"></button>
+      </section>
+    </main>
+  </body>
+</html>

@@ -1,0 +1,1 @@
+ALTER TABLE `org_budget` ADD `outcome` text DEFAULT 'unknown' NOT NULL;

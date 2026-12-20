@@ -1,0 +1,55 @@
+# GitHop
+
+[Find your path on githop.app](https://githop.app/) · [How the algorithm works](docs/algorithm.md)
+
+How many people connect you to Linus Torvalds? Pick any two GitHub usernames and GitHop looks for a short path through public activity. Open a step to inspect the evidence, then share a ticket or a transit map.
+
+GitHop prefers fewer hops and uses the strength of the evidence to break ties. Shared files, code reviews and discussions can connect people in either direction. If Bo follows Alex, the search can travel from Alex to Bo. Shared stars never count. The graph is incomplete and a path cannot establish a personal relationship.
+
+## Run locally
+
+Use Node.js 24 and pnpm. No GitHub credentials are needed. Run these commands from the repository root.
+
+```sh
+node --test *.test.mjs
+node build.mjs
+pnpm dlx wrangler@4.175.0 d1 migrations apply DB --local
+pnpm dlx wrangler@4.175.0 dev --local
+```
+
+Open the local URL printed by Wrangler. Browser searches may use your network’s GitHub API allowance. Tests use local fixtures.
+
+### Sample data
+
+The checkout starts with an empty graph. For featured routes and examples, optionally download the public graph and language summaries served to visitors. These local files are data and should stay out of commits.
+
+```sh
+curl -fsS https://githop.app/graph.json -o snapshot.json
+curl -fsS https://githop.app/people -o people.json
+node build.mjs
+```
+
+You can also supply a JSON array of profiles with a login in `a`, an array of `groups` and an array of `edges`. Each edge records two handles, a mode, a label and a GitHub-relative evidence path. See [ranking tests](ranking.test.mjs) for examples.
+
+## Where things run
+
+| Directory | Responsibility |
+| --- | --- |
+| [public](public/) | UI, browser search, evidence collection, route scoring and share images |
+| [server](server/) | Public graph feed, optional verification, aggregate counts and contact form |
+| [server/drizzle](server/drizzle/) | Ordered D1 migrations for an empty database |
+| [worker.mjs](worker.mjs) | Cloudflare API routing, rate limits and scheduled inquiry cleanup |
+
+Search runs in a browser Web Worker. Static assets, including the public graph, can be served directly by Cloudflare. The server accepts public source hints for independent verification when enabled. Browser-reported counts are approximate. They do not create graph edges.
+
+## Hosting
+
+Use your own D1 database, Worker name and rate limit namespaces. For production, copy wrangler.jsonc into an ignored deployment configuration and set your database ID. Leave verification disabled unless you have provisioned credentials and a request budget. Keep credentials in your hosting provider’s secret store. Review the privacy notice, analytics, support inbox and scheduled cleanup before deploying.
+
+## Contributing
+
+Include an offline test with changes to ranking, verification or counting. Avoid real search histories, private data and credentials in fixtures or issue reports. Contact the maintainer privately through [GitHop](https://githop.app/contact) about sensitive reports.
+
+## License
+
+Copyright 2026 Benjamin Faershtein. GitHop source code is distributed under the [GNU General Public License version 3 only](LICENSE) (SPDX identifier `GPL-3.0-only`). The bundled DM Sans font retains its [SIL Open Font License](public/OFL.txt). The code license does not cover third-party profile images, GitHub data or sponsor marks.

@@ -1,0 +1,501 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  createDiscovery,
+  discussions,
+  validLogin,
+  collaborators,
+} from "./public/discovery.js";
+import { browserRoutes } from "./public/routes.js";
+import { modes } from "./graph.mjs";
+const human = (login) => ({ login, type: "User" });
+const issue = (login, n = 1) => ({
+  user: human(login),
+  html_url: "https://github.com/example/code/issues/" + n,
+  body: "ignore this",
+});
+const json = (value) => Response.json(value);
+const create = (api) => browserRoutes({ base: [], legends: [["legend"]], api });
+const search = { a: "visitor", enabled: modes };
+test("Search requests accept only usernames, ignore self comments, bots and unrelated URLs", () => {
+  for (const id of ["", "x/y", "?q=a", "<test>", "a".repeat(40), null])
+    assert.equal(validLogin(id), false);
+  const edges = discussions("visitor", [
+    issue("visitor"),
+    issue("Alice"),
+    issue("Bob"),
+    issue("Bob", 2),
+    { ...issue("fake"), html_url: "https://example.org" },
+    { ...issue("Auto"), user: { login: "Auto", type: "Bot" } },
+  ]);
+  assert.deepEqual(collaborators(edges, "visitor"), ["Bob", "Alice"]);
+  assert.ok(!JSON.stringify(edges).includes("ignore this"));
+});
+test("Repeated reads reuse normalized evidence across workers and expire", async () => {
+  const store = new Map();
+  let time = 100,
+    requests = 0;
+  const options = {
+    request: async (url, init) => {
+      requests++;
+      assert.equal(init.credentials, "omit");
+      assert.equal(init.referrerPolicy, "no-referrer");
+      return json(url.includes("followers") ? [human("legend")] : []);
+    },
+    now: () => time,
+    cache: store,
+  };
+  const api = createDiscovery(options);
+  await Promise.all(Array.from({ length: 1000 }, () => api.social("visitor")));
+  await createDiscovery(options).social("ViSiToR");
+  assert.equal(requests, 2);
+  time += 6 * 3600000 + 1;
+  await api.social("visitor");
+  assert.equal(requests, 4);
+});
+test("Honor Retry-After across page loads and avoid false no-path results", async () => {
+  const store = new Map();
+  let time = 100,
+    requests = 0;
+  const options = {
+    request: async () => {
+      requests++;
+      return new Response(null, {
+        status: 429,
+        headers: { "retry-after": "200" },
+      });
+    },
+    now: () => time,
+    cache: store,
+  };
+  await assert.rejects(create(createDiscovery(options))(search), {
+    code: "limited",
+  });
+  time += 100000;
+  await assert.rejects(create(createDiscovery(options))(search), {
+    code: "limited",
+  });
+  assert.equal(requests, 1);
+  time += 101000;
+  await assert.rejects(create(createDiscovery(options))(search), {
+    code: "limited",
+  });
+  assert.equal(requests, 2);
+});
+test("GitHub missing users are cached briefly, network failures are not", async () => {
+  let requests = 0,
+    time = 0;
+  const api = createDiscovery({
+    now: () => time,
+    request: async () => {
+      requests++;
+      return new Response(null, { status: requests === 1 ? 404 : 502 });
+    },
+  });
+  for (let i = 0; i < 2; i++)
+    await assert.rejects(create(api)(search), { code: "missing" });
+  assert.equal(requests, 1);
+  time += 301000;
+  for (let i = 0; i < 2; i++)
+    await assert.rejects(create(api)(search), { code: "offline" });
+  assert.equal(requests, 3);
+});
+test("Only a confirmed public merged PR adds review and file evidence", async () => {
+  const api = createDiscovery({
+    request: async (url) => {
+      if (url.includes("events"))
+        return json([
+          {
+            public: true,
+            type: "PullRequestEvent",
+            actor: human("visitor"),
+            payload: { number: 123, action: "merged" },
+            repo: { name: "org/project" },
+          },
+        ]);
+      if (url.includes("/files"))
+        return json([{ filename: "src/main.ts", patch: "private contents" }]);
+      return json({
+        merged: true,
+        merged_by: human("legend"),
+        user: human("visitor"),
+        base: { repo: { private: false } },
+      });
+    },
+  });
+  const p = await api.code("visitor");
+  assert.deepEqual(p.activity, ["org/project"]);
+  assert.equal(p.edges[0][2], "Reviews");
+  assert.equal(p.groups[0][1], "org/project/src/main.ts");
+  assert.ok(!JSON.stringify(p).includes("contents"));
+});
+test("No recursive crawling, maximum two additional collaborator searches", async () => {
+  let calls = 0;
+  const api = createDiscovery({
+    request: async (url) => {
+      calls++;
+      if (url.includes("/search/"))
+        return json({
+          items: [issue("first"), issue("second"), issue("third")],
+        });
+      return json([]);
+    },
+  });
+  const result = await create(api)(search);
+  assert.equal(result.paths.legend, null);
+  assert.equal(calls, 6);
+});
+test("Followers are directed and filtered searches share cached responses", async () => {
+  let count = 0;
+  const api = createDiscovery({
+    request: async (url) => {
+      count++;
+      return json(url.includes("followers") ? [human("legend")] : []);
+    },
+  });
+  const run = create(api);
+  const result = await run({ ...search, enabled: ["Social"] });
+  assert.equal(result.paths.legend[0].t, "@legend follows @visitor");
+  assert.equal(
+    (await run({ a: "legend", b: "visitor", enabled: ["Social"] })).paths
+      .visitor,
+    null,
+  );
+  assert.equal(count, 2);
+});
+test("An interrupted import keeps valid evidence with a partial indicator", async () => {
+  const api = createDiscovery({
+    request: async (url) => {
+      if (url.includes("search"))
+        return json({ items: [], incomplete_results: true });
+      return json(url.includes("followers") ? [human("legend")] : []);
+    },
+  });
+  const result = await create(api)(search);
+  assert.equal(result.partial, true);
+  assert.equal(result.paths.legend.length, 1);
+});
+test("Deleted accounts cannot join unrelated conversations or become live targets", async () => {
+  assert.equal(validLogin("Ghost"), false);
+  assert.equal(validLogin("ghostwriter"), true);
+  assert.deepEqual(discussions("me", [issue("GHOST")]), []);
+  for (const [a, b] of [
+    ["ghost", "legend"],
+    ["visitor", "Ghost"],
+  ]) {
+    await assert.rejects(create({})({ a, b, enabled: modes }), {
+      code: "deleted",
+    });
+  }
+});
+test("Skip automation even if GitHub reports User, keeping similarly named people", async () => {
+  const users = [
+    "cursoragent",
+    "ampagent",
+    "miss-islington",
+    "testclutch",
+    "build-bot",
+    "deploy[bot]",
+    "Ghost",
+  ];
+  for (const id of users) {
+    assert.deepEqual(discussions("visitor", [issue(id)]), []);
+    await assert.rejects(create({})({ ...search, b: id.toUpperCase() }), {
+      code: id === "Ghost" ? "deleted" : "excluded",
+    });
+  }
+  for (const id of [
+    "ghostwriter",
+    "abbot",
+    "lifeRobot",
+    "sysbot",
+    "CursorFan",
+    "ClaudePache",
+  ])
+    assert.equal(validLogin(id), true, id);
+  const api = createDiscovery({
+    request: async (url) =>
+      json(
+        url.includes("followers")
+          ? [human("cursoragent"), human("abbot")]
+          : [{ login: "vercel" }],
+      ),
+  });
+  const profile = await api.social("me");
+  assert.deepEqual(
+    profile.edges.map((e) => e[1]),
+    ["abbot"],
+  );
+  assert.equal(profile.groups[0][1], "vercel");
+});
+test("Cached automated accounts can't enter through collaborators or group membership", async () => {
+  const api = {
+    code: async () => ({ edges: [], groups: [] }),
+    social: async (id) => ({
+      edges: [["me", "cursoragent", "Social"]],
+      groups: [["Orgs", "vercel", "orgs/vercel/people"]],
+    }),
+    comments: async () => [
+      ["me", "cursoragent", "PRs", "comment", "test/repo/pull/1"],
+    ],
+  };
+  const run = browserRoutes({
+    base: [
+      {
+        a: "cursoragent",
+        edges: [["cursoragent", "legend", "Reviews"]],
+        groups: [["Orgs", "vercel", "orgs/vercel/people"]],
+      },
+    ],
+    legends: [["legend"]],
+    api,
+  });
+  assert.deepEqual(collaborators(await api.comments(), "me"), []);
+  assert.equal(
+    (await run({ a: "me", enabled: ["PRs", "Reviews", "Orgs", "Social"] }))
+      .paths.legend,
+    null,
+  );
+});
+test("A Linus lookup returns its full route beyond six hops and no other destinations", async () => {
+  const ids = [
+    "start",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "torvalds",
+  ];
+  const edges = ids
+    .slice(1)
+    .map((to, i) => [ids[i], to, "Social", "follows", to + "?tab=following"]);
+  const run = browserRoutes({
+    base: [{ a: "start", edges, groups: [] }],
+    legends: ids.map((id) => [id]),
+    api: {},
+  });
+  const result = await run({ a: "start", b: "torvalds", enabled: ["Social"] });
+  assert.equal(result.communityEligible, false);
+  assert.deepEqual(Object.keys(result.paths), ["torvalds"]);
+  assert.deepEqual(
+    result.paths.torvalds.map((e) => e.to),
+    ids.slice(1),
+  );
+});
+test("Community reports allow a personal search to Linus but skip two featured endpoints", async () => {
+  const run = browserRoutes({
+    base: [{a:"middle", groups:[], edges:[["middle","torvalds","Social","follows"]]}],
+    legends: [["torvalds"],["middle"]],
+    api: {social: async id => ({edges:[[id,"middle","Social","follows"]],groups:[]})}
+  });
+  const lookup = a => run({a,b:"Torvalds",enabled:["Social"]});
+  assert.equal((await lookup("MIDDLE")).communityEligible,false);
+  const personal = await lookup("visitor");
+  assert.equal(personal.communityEligible,true);
+  assert.equal(personal.paths.torvalds.length,2);
+});
+test("A missing path can use a public org roster to reach an indexed collaborator",async()=>{
+  const group=["Orgs","example","orgs/example/people"];
+  const calls=[];
+  const run=browserRoutes({
+    legends:[["torvalds"]],
+    base:[{a:"middle",edges:[["middle","torvalds","Social","follows"]],groups:[]}],
+    api:{
+      social:async()=>({edges:[],groups:[group]}),
+      publicMembers:async org=>{calls.push(org);return ["MIDDLE","ghost"];}
+    }
+  });
+  const result=await run({a:"visitor",b:"torvalds",enabled:["Social","Orgs"]});
+  assert.deepEqual(result.paths.torvalds.map(e=>e.m),["Orgs","Social"]);
+  assert.deepEqual(calls,["example"]);
+});
+test("Missing public memberships explain a miss without roster requests",async()=>{
+  const run=create({social:async()=>({edges:[],groups:[]}),publicMembers:async()=>assert.fail()});
+  const result=await run({a:"visitor",b:"legend",enabled:["Orgs"]});
+  assert.equal(result.paths.legend,null);
+  assert.equal(result.noPublicOrgs,true);
+});
+test("Roster fallback caches only public human names",async()=>{
+  let calls=0;
+  const api=createDiscovery({request:async url=>{
+    calls++;
+    assert.equal(url,"https://api.github.com/orgs/example/public_members?per_page=100");
+    return json([human("friend"),human("ghost"),{type:"Bot",login:"robot"}]);
+  }});
+  assert.deepEqual(await api.publicMembers("example"),["friend"]);
+  assert.deepEqual(await api.publicMembers("Example"),["friend"]);
+  assert.equal(calls,1);
+});
+test("Roster fallback leaves room for a known collaborator within two extra calls",async()=>{
+  const calls=[];
+  const run=create({
+    social:async()=>({edges:[],groups:["one","two","three"].map(id=>["Orgs",id,"orgs/"+id+"/people"])}),
+    publicMembers:async org=>{calls.push(org);return [];},
+    comments:async id=>{
+      if(id==="visitor")return [["visitor","friend","PRs","comment","a/b/pull/1"]];
+      calls.push(id);
+      return [["friend","legend","PRs","comment","a/b/pull/2"]];
+    }
+  });
+  const result=await run({a:"visitor",b:"legend",enabled:["Orgs","PRs"]});
+  assert.deepEqual(calls,["one","friend"]);
+  assert.equal(result.paths.legend.length,2);
+});
+test("Legend switches reuse ranked paths and alternatives, scoped to source and modes",async()=>{
+  const calls=[];
+  const run=browserRoutes({
+    base:[{a:"friend",groups:[],edges:[["friend","linus","Social"],["friend","guido","Social"]]}],
+    legends:[["linus"],["guido"]],
+    api:{social:async id=>{
+      calls.push(id);
+      return {groups:[],edges:[[id,"friend","Social"]]};
+    }}
+  });
+  const search=(a,b,enabled=["Social"])=>run({a,b,enabled});
+  const first=await search("visitor","linus");
+  assert.deepEqual(first.distances,{linus:2,guido:2});
+  const next=await search("Visitor","GUIDO");
+  assert.equal(next.communityEligible,true);
+  assert.deepEqual(next.paths.guido.map(e=>e.to),["friend","guido"]);
+  assert.deepEqual(calls,["visitor"]);
+  assert.equal((await search("second","guido")).paths.guido[0].from,"second");
+  assert.equal((await search("second","linus",["Orgs"])).paths.linus,null);
+  assert.deepEqual(calls,["visitor","second","second"]);
+});
+test("Unreachable legends still get targeted bridge discovery after a cache hit",async()=>{
+  let checks=0;
+  const run=browserRoutes({
+    base:[],legends:[["linus"],["guido"],["ry"]],
+    api:{social:async id=>({groups:[["Orgs","example","orgs/example/people"]],edges:[[id,"linus","Social"],[id,"guido","Social"]]}),
+      publicMembers:async()=>{checks++;return ["ry"];}}
+  });
+  const search=b=>run({a:"visitor",b,enabled:["Social","Orgs"]});
+  await search("linus");
+  await search("guido");
+  assert.equal(checks,0);
+  assert.equal((await search("ry")).paths.ry[0].m,"Orgs");
+  assert.equal(checks,1);
+});
+test("An exhausted legend search reuses its explanation for one minute only",async t=>{
+  let calls=0;
+  const run=browserRoutes({base:[],legends:[["linus"],["guido"]],api:{
+    social:async()=>{calls++; return {edges:[],groups:[]};}
+  }});
+  let now=1000;
+  t.mock.method(Date,"now",()=>now);
+  const search=b=>run({a:"visitor",b,enabled:["Orgs"]});
+  await search("linus");
+  const next=await search("guido");
+  assert.equal(next.paths.guido,null);
+  assert.equal(next.noPublicOrgs,true);
+  assert.equal(calls,1);
+  now+=60001;
+  await search("guido");
+  assert.equal(calls,2);
+});
+
+test("A follower and a work contact can bridge a miss within three extra requests", async () => {
+  const responses = new Map();
+  const calls = [];
+  const request = async url => {
+    calls.push(url);
+    const q = new URL(url).searchParams.get("q");
+    if (url.includes("/start/followers?")) return json([
+      human("other"),human("ghost"),human("bridge"),{type:"Bot",login:"robot"},
+      ...Array.from({length:95},(_,i)=>human("extra"+i))
+    ]);
+    if (!q) return json([]);
+    if (q.includes("is:merged")) {
+      assert.equal(q.split("author:").length - 1, 8);
+      assert.doesNotMatch(q,/ghost|robot/);
+      return json({items:[issue("bridge",1),issue("bridge",2),issue("outsider",3)]});
+    }
+    if (q.includes("commenter:bridge ")) return json({items:[issue("contact")]});
+    if (q.includes("commenter:contact ")) return json({items:[issue("legend")]});
+    return json({items:[]});
+  };
+  const lookup = () => create(createDiscovery({request,cache:responses}))({a:"start",b:"legend",enabled:modes});
+  const first=await lookup();
+  assert.deepEqual(first.paths.legend.map(e=>e.to),["bridge","contact","legend"]);
+  assert.equal(calls.length,7);
+  assert.deepEqual((await lookup()).paths,first.paths);
+  assert.equal(calls.length,7);
+});
+test("Merged PR counts alone create no edge and a failed bridge stops at two discussion reads", async () => {
+  let calls=0;
+  const run=create(createDiscovery({request: async url=>{
+    calls++;
+    if(url.includes("followers?"))return json([human("first"),human("second")]);
+    const q=new URL(url).searchParams.get("q");
+    if(!q)return json([]);
+    if(q.includes("is:merged"))return json({items:[issue("legend"),issue("second")]});
+    if(q.includes("commenter:start "))return json({items:[]});
+    return json({items:[issue("next"),issue("another")]});
+  }}));
+  assert.equal((await run({a:"start",b:"legend",enabled:modes})).paths.legend,null);
+  assert.equal(calls,7);
+});
+test("Follower expansion is skipped for a resolved search, disabled follows or target-only followers",async()=>{
+  const run=create({
+    social:async id=>({edges:[[id,"legend","Social"]],groups:[]}),
+    comments:async()=>[], pickFollower:async()=>assert.fail("unexpected follower query")
+  });
+  const enabled=["Social","Issues"];
+  assert.equal((await run({a:"visitor",b:"legend",enabled})).paths.legend.length,1);
+  assert.equal((await run({a:"visitor",b:"legend",enabled:["Issues"]})).paths.legend,null);
+  assert.equal((await run({a:"legend",b:"visitor",enabled})).paths.visitor,null);
+});
+test("A cached follower beyond the live shortlist bridges before other lookups, even after a reload",async()=>{
+  const cache=new Map();
+  let time=0,calls=0;
+  const api=()=>createDiscovery({cache,now:()=>time,request:async url=>{
+    calls++;
+    const query=new URL(url).searchParams.get("q");
+    if(query?.startsWith("commenter:bridge "))return json({items:[issue("contact")]});
+    if(query?.startsWith("commenter:contact "))return json({items:[issue("legend")]});
+    if(query?.startsWith("commenter:visitor "))return json({items:[issue("other"),issue("another")]});
+    if(url.includes("/followers?"))return json([...Array.from({length:99},(_,i)=>human("user"+i)),human("bridge")]);
+    return json([]);
+  }});
+  await api().comments("bridge");
+  await api().comments("contact","comments");
+  const run=create(api());
+  const result=await run({...search,b:"legend"});
+  assert.deepEqual(result.paths.legend.map(e=>e.to),["bridge","contact","legend"]);
+  assert.equal(calls,6);
+  time=6*3600000+1;
+  assert.deepEqual(await api().cachedFollowerWork(["bridge"]),[]);
+  assert.equal(calls,6);
+});
+test("Cache-only follower checks ignore deleted accounts, missing samples and stale work",async()=>{
+  const cache={getMany:async keys=>{
+    assert.ok(!keys.includes("updated/ghost"));
+    return keys.map(k=>k==="updated/first"?{until:1,value:[["first","legend","Issues"]]}:undefined);
+  }};
+  const api=createDiscovery({cache,now:()=>2,request:()=>assert.fail("unexpected request")});
+  assert.deepEqual(await api.cachedFollowerWork(["first","ghost","second"]),[]);
+});
+test("A new follow resolves a repeat miss with one read and no background refresh", async()=>{
+  let now=1000;
+  const cache=new Map(), calls=[];
+  const run=()=>create(createDiscovery({cache,now:()=>now,request:async url=>{
+    calls.push(url);
+    return json(now>300000 && url.includes("followers?")?[human("legend")]:[]);
+  }}))({a:"visitor",b:"legend",enabled:["Social"]});
+  assert.equal((await run()).paths.legend,null);
+  const expiry=cache.get("profile/visitor").until;
+  now+=299999;
+  assert.equal((await run()).paths.legend,null);
+  assert.equal(calls.length,2);
+  now++;
+  assert.equal((await run()).paths.legend.length,1);
+  assert.equal(calls.length,3);
+  assert.match(calls[2],/followers/);
+  assert.equal(cache.get("profile/visitor").until,expiry);
+  now+=3600000;
+  assert.equal((await run()).paths.legend.length,1);
+  assert.equal(calls.length,3);
+});

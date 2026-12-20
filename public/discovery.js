@@ -1,0 +1,338 @@
+import { excluded } from "./accounts.js";
+// All network lookups here run in the visitor's browser. Keep the data
+// passed to the graph limited to public evidence, never API response bodies.
+const user = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i;
+const repo = /^[a-z0-9-]+\/[\w.-]+$/i;
+const key = (id) => id.toLowerCase();
+const account = (u) => u?.type === "User" && validLogin(u.login) && u.login;
+const orgGroup = (name) => ["Orgs", name, "orgs/" + name + "/people"];
+export const validLogin = (id) =>
+  typeof id === "string" && user.test(id) && !excluded(id);
+export function discussions(login, items) {
+  const edges = [];
+  for (const item of items) {
+    const owner = account(item.user);
+    const url = item.html_url?.match(
+      /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+\/(pull|issues)\/\d+)$/,
+    );
+    if (!owner || key(owner) === key(login) || !url) continue;
+    edges.push([
+      owner,
+      login,
+      url[2] === "pull" ? "PRs" : "Issues",
+      "Commented on " + url[1],
+      url[1],
+    ]);
+  }
+  return edges;
+}
+export function collaborators(edges, start) {
+  const scores = new Map();
+  for (const [a, b, m, , url] of edges) {
+    if (!["Reviews", "Issues", "PRs"].includes(m)) continue;
+    const id = key(a) === key(start) ? b : a;
+    if (!validLogin(id)) continue;
+    if (!scores.has(id)) scores.set(id, new Set());
+    scores.get(id).add(url);
+  }
+  return [...scores].sort((a, b) => b[1].size - a[1].size).map(([id]) => id);
+}
+export class ServiceError extends Error {
+  constructor(message, code) {
+    super(message);
+    this.code = code;
+  }
+}
+export function createDiscovery({
+  request = fetch,
+  now = Date.now,
+  cache,
+} = {}) {
+  const memory = new Map(),
+    pending = new Map();
+  let blocked = 0,
+    chain = Promise.resolve();
+  function remember(id, item) {
+    if (memory.size >= 64) memory.delete(memory.keys().next().value);
+    memory.set(id, item);
+  }
+  async function cached(id, load) {
+    if (pending.has(id)) return pending.get(id);
+    const task = (async () => {
+      const item = memory.get(id) || (await cache?.get(id));
+      if (item && item.until > now()) {
+        if (item.missing)
+          throw new ServiceError(
+            "No GitHub account found for @" + id.split("/").pop() + ".",
+            "missing",
+          );
+        return item.value;
+      }
+      let entry;
+      try {
+        const value = await load();
+        entry = { value, until: now() + 6 * 3600000 };
+      } catch (error) {
+        if (error.code !== "missing") throw error;
+        entry = { missing: true, until: now() + 300000 };
+      }
+      remember(id, entry);
+      await cache?.set(id, entry);
+      if (entry.missing)
+        throw new ServiceError(
+          "No GitHub account found for @" + id.split("/").pop() + ".",
+          "missing",
+        );
+      return entry.value;
+    })().finally(() => pending.delete(id));
+    pending.set(id, task);
+    return task;
+  }
+  function limited() {
+    return new ServiceError(
+      "GitHub is limiting requests on this network. Try again after " +
+        new Date(blocked).toLocaleTimeString([], {
+          hour: "numeric",
+          minute: "2-digit",
+          second: "2-digit",
+        }) +
+        ". The example still works.",
+      "limited",
+    );
+  }
+  async function get(path) {
+    const pause = await cache?.get("pause");
+    if (pause?.until > now()) blocked = Math.max(blocked, pause.until);
+    if (blocked > now()) throw limited();
+    let r;
+    try {
+      r = await request("https://api.github.com/" + path, {
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        signal: AbortSignal.timeout(9000),
+      });
+    } catch {
+      throw new ServiceError(
+        "Couldn’t reach GitHub. Check your connection and try again.",
+        "offline",
+      );
+    }
+    if (
+      r.status === 403 ||
+      r.status === 429 ||
+      r.headers.get("x-ratelimit-remaining") === "0"
+    ) {
+      const reset =
+        r.headers.get("x-ratelimit-remaining") === "0"
+          ? Number(r.headers.get("x-ratelimit-reset")) * 1000
+          : 0;
+      blocked = Math.max(
+        reset || 0,
+        now() + 1000 * (Number(r.headers.get("retry-after")) || 60),
+      );
+      await cache?.set("pause", { until: blocked });
+      if (!r.ok) throw limited();
+    }
+    if (r.status === 404 && path.includes("/followers?"))
+      throw new ServiceError("Account unavailable.", "missing");
+    if (!r.ok)
+      throw new ServiceError(
+        "GitHub couldn’t load this public activity. Please try later.",
+        "offline",
+      );
+    return r.json();
+  }
+  function queue(id, load) {
+    return cached(id, () => {
+      const task = chain.then(load);
+      chain = task.catch(() => {});
+      return task;
+    });
+  }
+  function check(id) {
+    if (!validLogin(id))
+      throw new ServiceError("Enter a GitHub username.", "invalid");
+  }
+  function comments(id, sort = "updated") {
+    check(id);
+    return queue(sort + "/" + key(id), async () => {
+      const q = new URLSearchParams({
+        q: "commenter:" + id + " -author:" + id,
+        sort,
+        per_page: 100,
+      });
+      const data = await get("search/issues?" + q);
+      if (data.incomplete_results || !Array.isArray(data.items))
+        throw new ServiceError(
+          "GitHub returned incomplete search results. Try again shortly.",
+          "partial",
+        );
+      return discussions(id, data.items);
+    });
+  }
+  async function followers(id) {
+    const users = await get("users/" + id + "/followers?per_page=100");
+    return users.map(account).filter(Boolean).map(b => [
+      id, b, "Social", "@" + b + " follows @" + id, b + "?tab=following"
+    ]);
+  }
+  function social(id) {
+    check(id);
+    return queue("profile/" + key(id), async () => {
+      const edges = await followers(id);
+      const groups = (await get("users/" + id + "/orgs?per_page=100"))
+        .filter((o) => typeof o.login === "string" && user.test(o.login))
+        .map((o) => orgGroup(o.login));
+      return { a: id, groups, edges, followersChecked: now() };
+    });
+  }
+  // A repeated miss can be caused by a new follower. Only recheck that
+  // page, without extending the lifetime of the cached organization list.
+  async function recheckFollowers(id, current) {
+    check(id);
+    const k = "profile/" + key(id);
+    const task = chain.then(async () => {
+      const entry = memory.get(k) || await cache?.get(k);
+      if (!entry?.value || entry.until <= now() || !current()) return;
+      const checked = entry.value.followersChecked ?? entry.until - 6*3600000;
+      if (now() - checked < 5*60000) return;
+      const edges = await followers(id);
+      const updated = {...entry, value:{...entry.value, edges, followersChecked:now()}};
+      remember(k, updated);
+      await cache?.set(k, updated);
+      return edges;
+    });
+    chain = task.catch(() => {});
+    return task;
+  }
+  function code(id) {
+    check(id);
+    return queue("code2/" + key(id), async () => {
+      const events = await get("users/" + id + "/events/public?per_page=100");
+      const candidates = events.filter(
+        (e) =>
+          e.type === "PullRequestEvent" &&
+          e.public === true &&
+          key(e.actor.login) === key(id) &&
+          repo.test(e.repo.name) &&
+          Number.isSafeInteger(e.payload.number) &&
+          ["merged", "closed"].includes(e.payload.action) &&
+          key(e.repo.name.split("/")[0]) !== key(id),
+      );
+      const hit =
+        candidates.find((e) => e.payload.action === "merged") || candidates[0];
+      const groups = [],
+        edges = [];
+      if (hit) {
+        const name = hit.repo.name,
+          number = hit.payload.number,
+          base = "repos/" + name + "/pulls/" + number,
+          url = name + "/pull/" + number;
+        const pr = await get(base);
+        if (
+          pr.merged &&
+          pr.user?.login &&
+          key(pr.user.login) === key(id) &&
+          pr.base?.repo?.private === false
+        ) {
+          const reviewer = account(pr.merged_by);
+          if (reviewer)
+            edges.push([id, reviewer, "Reviews", "Merged " + url, url]);
+          for (const f of await get(base + "/files?per_page=15"))
+            groups.push(["Files", name + "/" + f.filename, url + "/files"]);
+        }
+      }
+      // These projects only guide suggestions. Never add an edge for them.
+      const work = new Set([
+        "PushEvent",
+        "PullRequestEvent",
+        "PullRequestReviewEvent",
+        "IssuesEvent",
+        "IssueCommentEvent",
+      ]);
+      const activity = [
+        ...new Set(
+          events
+            .filter(
+              (e) =>
+                e.public === true &&
+                e.actor?.login?.toLowerCase() === key(id) &&
+                work.has(e.type) &&
+                repo.test(e.repo?.name),
+            )
+            .map((e) => e.repo.name),
+        ),
+      ];
+      // Only organization-owned projects. Never transmit a personal repo,
+      // repository name, event ID, or either end of a search as a hint.
+      const orgHints = [...new Set(events.filter(e =>
+        e.public === true && work.has(e.type) && key(e.actor?.login ?? "") === key(id) &&
+        user.test(e.org?.login ?? "") && repo.test(e.repo?.name ?? "") &&
+        key(e.repo.name.split("/")[0]) === key(e.org.login)
+      ).map(e=>key(e.org.login)))];
+      return { a: id, groups, edges, activity, orgHints };
+    });
+  }
+  // Read only locally available evidence. Never turn a cache miss into
+  // a network request, even when there are 100 followers.
+  async function cachedFollowerWork(ids) {
+    async function read(names, sort) {
+      const keys = names.map(id => sort + "/" + key(id));
+      const missing = keys.filter(k => !memory.has(k));
+      const values = cache?.getMany ? await cache.getMany(missing)
+        : await Promise.all(missing.map(k => cache?.get(k)));
+      const stored = new Map(missing.map((k,i) => [k,values[i]]));
+      return keys.flatMap((k,i) => {
+        const item = memory.get(k) ?? stored.get(k);
+        return item?.until > now() && item.value?.length
+          ? [{a:names[i],edges:item.value,groups:[]}] : [];
+      });
+    }
+    const people = await read(ids.filter(validLogin).slice(0,100), "updated");
+    const contacts = new Set();
+    for (const p of people) {
+      const [contact] = collaborators(p.edges,p.a);
+      if (contact) contacts.add(contact);
+    }
+    return people.concat(await read([...contacts], "comments"));
+  }
+  // A merged PR is a hint about which follower to inspect. It never
+  // establishes an edge. Reuse a warm public discussion sample first.
+  async function pickFollower(ids, current) {
+    const candidates = [];
+    let query = "is:public is:pr is:merged";
+    for (const id of ids) {
+      if (!validLogin(id)) continue;
+      const term = " author:" + id;
+      if (query.length + term.length > 250 || candidates.length >= 8) break;
+      candidates.push(id);
+      query += term;
+    }
+    if (candidates.length < 2) return candidates[0];
+    const samples = await Promise.all(candidates.map(id => {
+      const k = "updated/" + key(id);
+      return memory.get(k) || cache?.get(k);
+    }));
+    if (!current()) throw new ServiceError("Search cancelled", "cancel");
+    const warm = samples.findIndex(item => item?.until > now() && item.value?.length);
+    if (warm >= 0) return candidates[warm];
+    return queue("pick/" + candidates.map(key).join("/"), async () => {
+      const params = new URLSearchParams({q: query, per_page: 100, sort: "updated"});
+      const data = await get("search/issues?" + params);
+      const scores = new Map();
+      for (const pr of data.items ?? []) {
+        const author = account(pr.user);
+        if (author) scores.set(key(author), (scores.get(key(author)) || 0) + 1);
+      }
+      return candidates.sort((x,y) => (scores.get(key(y)) || 0) - (scores.get(key(x)) || 0))[0];
+    });
+  }
+  function publicMembers(org) {
+    if (!user.test(org)) throw new ServiceError("Invalid organization.", "invalid");
+    return queue("members/" + key(org), async () => {
+      const people = await get("orgs/" + org + "/public_members?per_page=100");
+      return people.map(account).filter(Boolean);
+    });
+  }
+  return { social, recheckFollowers, comments, code, publicMembers, pickFollower, cachedFollowerWork };
+}

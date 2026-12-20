@@ -1,0 +1,358 @@
+import { isGhost, excluded } from "./accounts.js";
+import { search, modes } from "./graph.js";
+import { validLogin, collaborators, ServiceError } from "./discovery.js";
+
+export function browserRoutes({ base, legends, api }) {
+  const featured = new Map(legends.map(([id]) => [id.toLowerCase(), id]));
+  const indexed = new Map();
+  const workPairs = new Set(), knownFollows = new Set(), rosters = new Set();
+  const indexedOrgs = new Set();
+  const fromKey = (a,b) => a.toLowerCase()+"/"+b.toLowerCase();
+  function pairKey(a,b) {
+    const left=a.toLowerCase(), right=b.toLowerCase();
+    return left < right ? left+"/"+right : right+"/"+left;
+  }
+  const covered = new Set(base.filter(p => p.sharedHop).map(p => p.a.toLowerCase()));
+  for (const p of base) {
+    indexed.set(p.a.toLowerCase(), p.a);
+    if (p.learned || p.offline) covered.add(p.a.toLowerCase());
+    for (const [mode, org] of p.groups) {
+      if (mode !== "Orgs") continue;
+      indexedOrgs.add(org.toLowerCase());
+      if (p.learned) rosters.add(org.toLowerCase());
+    }
+    for (const [a, b, mode] of p.edges) {
+      if (mode === "Social") knownFollows.add(fromKey(a,b));
+      if (mode !== "Social" && mode !== "Orgs") workPairs.add(pairKey(a,b));
+      if (p.learned || p.offline) {
+        covered.add(a.toLowerCase());
+        covered.add(b.toLowerCase());
+      }
+      indexed.set(a.toLowerCase(), a);
+      indexed.set(b.toLowerCase(), b);
+    }
+  }
+  // Keep only the most recent source's route options in this tab's worker.
+  // Keep no graph or raw profiles. Reuse a fully empty search for one minute.
+  let ready;
+  return async function routes(
+    { a, b, enabled },
+    progress = () => {},
+    current = () => true,
+  ) {
+    if (isGhost(a) || isGhost(b))
+      throw new ServiceError(
+        "GitHub uses @ghost for deleted accounts. Try another username.",
+        "deleted",
+      );
+    if ([a, b].some((id) => id && excluded(id)))
+      throw new ServiceError(
+        "This account isn’t available for personal connections. Try another username.",
+        "excluded",
+      );
+    if (!validLogin(a) || (b && !validLogin(b)))
+      throw new ServiceError("Enter a GitHub username.", "invalid");
+    const canonical = (id) =>
+      featured.get(id.toLowerCase()) || indexed.get(id.toLowerCase()) || id;
+    a = canonical(a);
+    b = b ? canonical(b) : undefined;
+    const active = modes.filter((m) => enabled.includes(m));
+    const source = a.toLowerCase();
+    const key = source + ":" + active.join(",");
+    const isLegend = b && featured.has(b.toLowerCase());
+    if (ready && (ready.key !== key || ready.until <= Date.now())) ready = undefined;
+    if (isLegend && ready?.emptyUntil > Date.now() && b.toLowerCase() !== source) {
+      return { a, paths: { [b]: null }, progress: ready.progress, distances: ready.distances,
+        communityEligible: !featured.has(source), ...(ready.noPublicOrgs !== undefined ? { noPublicOrgs: ready.noPublicOrgs } : {}) };
+    }
+    if (isLegend && ready?.options.has(b)) {
+      const [path, ...alternatives] = ready.options.get(b);
+      return { a, paths: { [b]: path }, ...(alternatives.length ? { alternatives } : {}),
+        progress: ready.progress, distances: ready.distances, communityEligible: !featured.has(source) };
+    }
+    const live = [
+      ...new Map(
+        [a, b]
+          .filter((id) => id && !featured.has(id.toLowerCase()))
+          .map((id) => [id.toLowerCase(), id]),
+      ).values(),
+    ];
+    const profiles = [],
+      neighbors = [];
+    const ensure = () => {
+      if (!current()) throw new ServiceError("Search cancelled", "cancel");
+    };
+    const needsComments = active.some((m) => m === "Issues" || m === "PRs");
+    let problem, finalGraph;
+    function calculate() {
+      const find = search(profiles.length ? [...base, ...profiles] : base, a, active);
+      finalGraph = find;
+      if (b) {
+        const [path = null, ...alternatives] = find.routes(b);
+        return { a, paths: { [b]: path }, ...(alternatives.length ? { alternatives } : {}) };
+      }
+      const paths = Object.fromEntries(
+        [...featured.values()].map((id) => [id, find(id)]),
+      );
+
+      return { a, paths };
+    }
+    const reached = (result) =>
+      b
+        ? !!result.paths[b]
+        : Object.values(result.paths).some((p) => p?.length);
+    // Reuse verified chains even between two non-featured accounts. Keep
+    // normal discovery for a miss or an endpoint outside the shared sample.
+    const coveredPair = b && (isLegend || covered.has(b.toLowerCase())) &&
+      (covered.has(source) || featured.has(source));
+    const precomputed = coveredPair ? calculate() : null;
+    const hit = precomputed && reached(precomputed);
+    for (const id of hit ? [] : live) {
+      ensure();
+      progress("Checking public activity for @" + id + "…");
+      const profile = { a: id, groups: [], edges: [] };
+      profiles.push(profile);
+      try {
+        const social = await api.social(id);
+        profile.edges.push(...social.edges);
+        profile.groups.push(...social.groups);
+        ensure();
+        if (needsComments) profile.edges.push(...(await api.comments(id)));
+        ensure();
+        if (active.some((m) => m === "Reviews" || m === "Files")) {
+          const code = await api.code(id);
+          profile.activity = code.activity;
+          profile.orgHints = code.orgHints;
+          profile.edges.push(...code.edges);
+          profile.groups.push(...code.groups);
+        }
+      } catch (err) {
+        if (err.code === "cancel") throw err;
+        if (
+          err.code === "missing" &&
+          !indexed.has(id.toLowerCase()) &&
+          !profile.edges.length
+        )
+          throw err;
+        problem = err;
+      }
+      neighbors.push(collaborators(profile.edges, id));
+    }
+    ensure();
+    let result = hit ? precomputed : calculate();
+    const canFollow = b && needsComments && active.includes("Social");
+    let followers = [];
+    if (canFollow && !problem && !reached(result)) {
+      const start = profiles.find(p => p.a.toLowerCase() === source);
+      followers = (start?.edges ?? [])
+        .filter(([from,to,mode]) => mode === "Social" && from.toLowerCase() === source &&
+          validLogin(to) && to.toLowerCase() !== source && !featured.has(to.toLowerCase()))
+        .map(edge => edge[1]);
+      if (followers.length && api.cachedFollowerWork) {
+        const cached = await api.cachedFollowerWork(followers);
+        ensure();
+        if (cached.length) {
+          profiles.push(...cached);
+          result = calculate();
+        }
+      }
+    }
+    // Only expand public memberships on a miss. Share the two-request
+    // fallback budget with discussion lookups, even for two live endpoints.
+    let remaining = 2;
+    if (b && !problem && !reached(result) && active.includes("Orgs") && api.publicMembers) {
+      // Reserve a lookup for a known collaborator before trying a second roster.
+      const reserve = needsComments && neighbors.some(list => list.length) ? 1 : 0;
+      const checked = new Set();
+      const orgs = profiles.map(p => p.groups.filter(([mode]) => mode === "Orgs"));
+      const groups = [0, 1].flatMap(i => orgs.map(list => list[i]));
+      for (const group of groups) {
+        if (remaining <= reserve || reached(result)) break;
+        if (!group || checked.has(group[1].toLowerCase())) continue;
+        checked.add(group[1].toLowerCase());
+        remaining--;
+        ensure();
+        progress("Checking public members of " + group[1] + "…");
+        try {
+          const members = await api.publicMembers(group[1]);
+          ensure();
+          for (const member of members) {
+            const name = indexed.get(member.toLowerCase()) || featured.get(member.toLowerCase());
+            if (name && validLogin(name)) profiles.push({a:name,edges:[],groups:[group]});
+          }
+          result = calculate();
+        } catch (err) {
+          if (err.code === "cancel") throw err;
+          problem = err;
+          break;
+        }
+      }
+    }
+    if (!problem && needsComments && !reached(result)) {
+      const seen = new Set(
+        [a, b].filter(Boolean).map((id) => id.toLowerCase()),
+      );
+      // Alternate endpoints and stop at the first viable bridge.
+      const choices = Array.from(
+        { length: Math.max(0, ...neighbors.map((list) => list.length)) },
+        (_, i) => neighbors.map((list) => list[i]),
+      ).flat();
+
+      for (const id of choices) {
+        if (!id || seen.has(id.toLowerCase())) continue;
+        if (!remaining) break;
+        remaining--;
+        seen.add(id.toLowerCase());
+        ensure();
+        progress("Checking shared work through @" + id + "…");
+        try {
+          const edges = await api.comments(id, "comments");
+          ensure();
+          profiles.push({ a: id, edges, groups: [] });
+          result = calculate();
+          if (reached(result)) break;
+        } catch (err) {
+          problem = err;
+          break;
+        }
+      }
+    }
+    // Only the source's followers have a usable outbound edge. Allow
+    // one batch ranking query plus unused slots from the two bridge reads.
+    if (b && remaining && !problem && !reached(result) && needsComments &&
+        active.includes("Social") && api.pickFollower) {
+      if (followers.length) {
+        ensure();
+        progress("Checking for a path through followers…");
+        try {
+          const id = await api.pickFollower(followers, current);
+          ensure();
+          if (id && followers.includes(id)) {
+            const edges = await api.comments(id);
+            ensure();
+            profiles.push({a:id, edges, groups:[]});
+            remaining--;
+            result = calculate();
+            if (remaining && !reached(result)) {
+              const known = new Set(profiles.map(p => p.a.toLowerCase()));
+              const contact = collaborators(edges, id).find(name => !known.has(name.toLowerCase()));
+              if (contact) {
+                progress("Checking shared work through @" + contact + "…");
+                const extra = await api.comments(contact, "comments");
+                ensure();
+                profiles.push({a:contact, edges:extra, groups:[]});
+                result = calculate();
+              }
+            }
+          }
+        } catch (err) {
+          if (err.code === "cancel") throw err;
+          problem = err;
+        }
+      }
+    }
+    // Only spend a freshness check after every existing route has missed.
+    if (!problem && b && active.includes("Social") && !reached(result) && api.recheckFollowers) {
+      const start = profiles.find(p => p.a.toLowerCase() === source);
+      if (start) {
+        ensure();
+        const edges = await api.recheckFollowers(start.a, current);
+        ensure();
+        if (edges) {
+          start.edges = [...start.edges.filter(e => e[2] !== "Social"), ...edges];
+          result = calculate();
+          if (!reached(result) && needsComments && api.cachedFollowerWork) {
+            const extra = await api.cachedFollowerWork(edges.map(e => e[1]).filter(id =>
+              !followers.includes(id) && validLogin(id) && !featured.has(id.toLowerCase())));
+            ensure();
+            if (extra.length) {
+              profiles.push(...extra);
+              result = calculate();
+            }
+          }
+        }
+      }
+    }
+    if (problem && !reached(result)) throw problem;
+    // Bridge discovery can run multiple searches. Only score awards once.
+    if (b) {
+      const options = new Map();
+      const collect = isLegend && !problem ? (id, paths) => options.set(id, paths) : undefined;
+      result.progress = finalGraph.progress([...featured.values()], collect);
+      if (collect && current()) {
+        const distances = Object.fromEntries([...options].map(([id, paths]) => [id, paths[0].length]));
+        result.distances = distances;
+        ready = { key, options, distances, progress: result.progress, until: Date.now() + 15 * 60000 };
+      }
+      result.communityEligible = live.length > 0;
+      // A route stays in this worker. Only one public artifact can be
+      // suggested, with no position or destination attached.
+      const startProfile = profiles.find(p => p.a.toLowerCase() === source);
+      if (!problem && startProfile?.orgHints?.length)
+        result.orgHints = startProfile.orgHints.filter(org =>
+          org !== source && org !== b.toLowerCase());
+      if (!problem && profiles.length) {
+        const target = b.toLowerCase(), threads = new Map();
+        function consider(left, right, mode, path, onRoute) {
+          if (!["PRs","Issues","Reviews"].includes(mode) ||
+              !/^[a-z0-9-]+\/[\w.-]+\/(?:pull|issues)\/[1-9]\d{0,9}$/i.test(path)) return;
+          const project = path.split("/")[0].toLowerCase();
+          const pair = [left.toLowerCase(),right.toLowerCase()];
+          if (pair.includes(target) || project === source || project === target ||
+              pair[0] === pair[1] || workPairs.has(pairKey(left,right))) return;
+          const known = pair.some(id => id !== source && indexed.has(id));
+          const score = (onRoute ? 4 : 0) + (known ? 2 : 0) + Number(mode === "Reviews");
+          threads.set(path.toLowerCase(),score);
+        }
+        // A missing work link anywhere on the chain takes priority, even
+        // when the first hop is a follow or an organization. Never send a list.
+        for (const step of result.paths[b] ?? [])
+          consider(step.from, step.to, step.m, step.url, true);
+        const listHints = new Map();
+        const eligible = id => validLogin(id) && id !== source && id !== target;
+        function roster(org, onPath) {
+          const name = org.toLowerCase();
+          if (!eligible(name) || rosters.has(name)) return;
+          listHints.set("members/"+name, onPath ? 9 : indexedOrgs.has(name) ? 5 : 3);
+        }
+        function follow(from,to,onPath) {
+          const left=from.toLowerCase(), right=to.toLowerCase();
+          if (knownFollows.has(fromKey(left,right))) return;
+          // The first hop is verified via the follower's following list.
+          // For a final hop use the intermediary's followers instead.
+          if (eligible(right)) listHints.set("following/"+right, (onPath ? 5 : 1) + (indexed.has(right) ? 3 : 0));
+          else if (eligible(left)) listHints.set("followers/"+left, (onPath ? 5 : 1) + (indexed.has(left) ? 3 : 0));
+        }
+        for (const step of result.paths[b] ?? []) {
+          if (step.m === "Orgs") roster(step.t,true);
+          if (step.m === "Social") follow(step.from,step.to,true);
+        }
+        if (!threads.size && !listHints.size) {
+          for (const [mode,name] of startProfile?.groups ?? [])
+            if (mode === "Orgs") roster(name,false);
+          for (const [from,to,mode] of startProfile?.edges ?? [])
+            if (mode === "Social" && from.toLowerCase()===source) follow(from,to,false);
+        }
+        if (!threads.size && (!listHints.size || !reached(result))) {
+          for (const [left,right,mode,,path] of startProfile?.edges ?? [])
+            consider(left,right,mode,path,false);
+        }
+        const candidates = [...threads, ...listHints].sort((a,b) => b[1]-a[1]);
+        if (candidates.length) result.resourceHints = candidates.slice(0,8).map(([path]) => path);
+      }
+      if (!reached(result) && active.includes("Orgs")) {
+        const start = profiles.find(p => p.a.toLowerCase() === a.toLowerCase());
+        if (start) result.noPublicOrgs = !start.groups.some(([mode]) => mode === "Orgs");
+      }
+    }
+    // For a featured destination the only live endpoint is the source.
+    // An exhausted search that reached no legend used the same fallback
+    // candidates for all of them. A partial result must never suppress a retry.
+    if (isLegend && !problem && current() && ready && !ready.options.size && !reached(result)) {
+      ready.emptyUntil = Date.now() + 60000;
+      ready.noPublicOrgs = result.noPublicOrgs;
+    }
+    if (problem) result.partial = true;
+    return result;
+  };
+}
