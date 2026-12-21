@@ -1,3 +1,4 @@
+import { bindUsername, username as clean, validUsername as valid } from "./username.js";
 import { shareLinks, pngExport } from "./share.js";
 import { comparison, routeKey, selectedPath } from "./compare.js";
 import { countPath, suggestProject } from "./board.js";
@@ -10,8 +11,6 @@ import { track } from "./metrics.js";
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 
-const clean = (value) => value.trim().replace(/^@/, "");
-const valid = (value) => /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i.test(value);
 const display = (id) => id.toLowerCase() === "torvalds" ? "Linus Torvalds" : "@" + id;
 let target = clean(params.get("b") ?? params.get("target") ?? "torvalds");
 $("b").value = target;
@@ -38,18 +37,8 @@ else if (valid(target) && params.has("b") && !params.has("a")) {
 }
 $("b").addEventListener("input", resetPrompt);
 for (const field of [$("a"), $("b")]) {
-  // Intercept full profile URLs before maxlength truncates them.
-  field.addEventListener("paste", (event) => {
-    if (field.readOnly) return;
-    const value = event.clipboardData?.getData("text/plain").trim();
-    const profile = value?.match(/^(?:https?:\/\/)?(?:www\.)?github\.com\/([a-z0-9-]+)\/?(?:[?#].*)?$/i);
-    if (!profile || !valid(profile[1])) return;
-    event.preventDefault();
-    field.value = profile[1];
-    field.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  bindUsername(field);
   field.addEventListener("input", () => {
-    if (field.value.startsWith("@")) field.value = field.value.slice(1);
     if ($("noPath")) history.replaceState(null, "", "/");
     $("status").textContent = "";
   });
@@ -218,7 +207,7 @@ $("form").onsubmit = (e) => {
 };
 function check(id, value) {
   if (valid(value)) return true;
-  $("status").textContent = "Enter a GitHub username, like torvalds.";
+  $("status").textContent = "Enter a GitHub username or profile link.";
   $(id).focus();
   return false;
 }

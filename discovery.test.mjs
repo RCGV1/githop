@@ -537,3 +537,68 @@ test("a warm endpoint can shorten a shared chain without a network request",asyn
   assert.equal(result.paths.dee.length,1);
   assert.equal(n,0);
 });
+
+test("A thread reveals replies to its author, never a direct link between commenters", async () => {
+  const calls = [];
+  const api = createDiscovery({request:async url => {
+    calls.push(url);
+    const q = new URL(url).searchParams.get("q");
+    if (q?.startsWith("commenter:visitor ")) return json({items:[{...issue("author"),comments:5}]});
+    if (q) return json({items:[]});
+    if (!url.endsWith("/issues/1/comments?per_page=100")) return json([]);
+    const reply = (name,id) => ({user:human(name),id,issue_url:"https://api.github.com/repos/example/code/issues/1",
+      html_url:"https://github.com/example/code/issues/1#issuecomment-"+id});
+    return json([reply("visitor",1),reply("friend",2),reply("friend",3),
+      {...reply("legend",4),issue_url:"https://api.github.com/repos/unrelated/code/issues/1"},
+      {...reply("legend",5),user:{type:"Bot",login:"legend"}}]);
+  }});
+  const run = browserRoutes({api,legends:[["legend"]],base:[
+    {a:"friend",groups:[],edges:[["friend","legend","Social"]]}
+  ]});
+  const result = await run({...search,b:"legend"});
+  assert.deepEqual(result.paths.legend.map(e=>e.to),["author","friend","legend"]);
+  assert.equal(result.paths.legend[1].url,"example/code/issues/1#issuecomment-2");
+  assert.ok(result.resourceHints.includes("example/code/issues/1"));
+  assert.equal(calls.length,6);
+});
+
+test("Older authored work requires a real reply or confirmed public merge", async () => {
+  for (const kind of ["comment","merged","private","mismatch","empty"]) {
+    const calls = [];
+    const isIssue = kind === "comment" || kind === "empty";
+    const url = "https://github.com/example/code/"+(isIssue?"issues":"pull")+"/1";
+    const api = createDiscovery({request:async path => {
+      calls.push(path);
+      const q = new URL(path).searchParams.get("q");
+      if (q?.startsWith("author:visitor ")) return json({items:[
+        {...issue("visitor"),html_url:url,comments:isIssue?1:0,pull_request:isIssue?undefined:{merged_at:"2020"}},
+      ]});
+      if (q) return json({items:[]});
+      if (path.endsWith("/pulls/1")) return json({merged:true,merged_at:"2020",merged_by:human("legend"),
+        user:human(kind==="mismatch"?"other":"visitor"),base:{repo:{private:kind==="private"}},html_url:url});
+      if (path.includes("/issues/1/comments") && kind==="comment") return json([{
+        user:human("legend"),id:42,issue_url:"https://api.github.com/repos/example/code/issues/1",
+        html_url:url+"#issuecomment-42",
+      }]);
+      return json([]);
+    }});
+    const result = await create(api)({...search,b:"legend"});
+    assert.equal(result.paths.legend?.length??0,["merged","comment"].includes(kind)?1:0);
+    assert.equal(calls.length,6);
+  }
+});
+
+test("Two failed contacts leave at most one thread read, even with several followers", async () => {
+  let calls=0;
+  const api=createDiscovery({request:async url=>{
+    calls++;
+    if(url.includes("/followers?"))return json([human("friend"),human("second")]);
+    const q=new URL(url).searchParams.get("q");
+    if(q?.startsWith("commenter:visitor "))return json({items:[
+      {...issue("one"),comments:3},{...issue("two",2),comments:8}]});
+    if(q)return json({items:[]});
+    return json([]);
+  }});
+  assert.equal((await create(api)({...search,b:"legend"})).paths.legend,null);
+  assert.equal(calls,7);
+});

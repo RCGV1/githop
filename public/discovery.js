@@ -153,9 +153,9 @@ export function createDiscovery({
     if (!validLogin(id))
       throw new ServiceError("Enter a GitHub username.", "invalid");
   }
-  function comments(id, sort = "updated") {
+  async function commentSample(id, sort = "updated") {
     check(id);
-    return queue(sort + "/" + key(id), async () => {
+    const sample = await queue(sort + "/" + key(id), async () => {
       const q = new URLSearchParams({
         q: "commenter:" + id + " -author:" + id,
         sort,
@@ -167,9 +167,64 @@ export function createDiscovery({
           "GitHub returned incomplete search results. Try again shortly.",
           "partial",
         );
-      return discussions(id, data.items);
+      return {edges:discussions(id, data.items), threads:data.items.map(thread).filter(t =>
+        t && key(t.owner) !== key(id) && (t.count > 1 || t.merged))};
+    });
+    // Older browser caches contain just the edge list.
+    return Array.isArray(sample) ? {edges:sample, threads:[]} : sample;
+  }
+  async function comments(id, sort) {
+    return (await commentSample(id, sort)).edges;
+  }
+  // Search summaries choose a thread. Only a comment or a verified merge
+  // establishes work with its author. Never connect two commenters directly.
+  function thread(item) {
+    const owner = account(item.user);
+    const match = /^https:\/\/github\.com\/([\w-]+\/[\w.-]+)\/(issues|pull)\/([1-9]\d{0,9})$/.exec(item.html_url);
+    if (!owner || !match || /^\.+$/.test(match[1].split("/")[1])) return;
+    const [, project, kind, number] = match;
+    const path = project + "/" + kind + "/" + number;
+    const merged = kind === "pull" && !!item.pull_request?.merged_at;
+    return {owner, project, number, path, merged, count: Number(item.comments) || 0,
+      mode: kind === "pull" ? "PRs" : "Issues"};
+  }
+  function authored(id) {
+    check(id);
+    return queue("authored/" + key(id), async () => {
+      const params = new URLSearchParams({q:"author:" + id + " is:public", sort:"comments", per_page:100});
+      const data = await get("search/issues?" + params);
+      if (data.incomplete_results || !Array.isArray(data.items))
+        throw new ServiceError("GitHub returned incomplete search results. Try again shortly.", "partial");
+      return data.items.map(thread).filter(t => t && key(t.owner) === key(id) && (t.merged || t.count));
     });
   }
+  function participants(t, merge) {
+    const {owner, project, number, path, mode} = t;
+    const base = "repos/" + project + "/";
+    return queue((merge ? "merge/" : "replies/") + key(path) + "/" + key(owner), async () => {
+      if (merge) {
+        const pr = await get(base + "pulls/" + number);
+        const reviewer = account(pr.merged_by);
+        if (!pr.merged || !pr.merged_at || !reviewer || key(reviewer) === key(owner) ||
+            account(pr.user) !== owner || pr.base?.repo?.private !== false ||
+            pr.html_url !== "https://github.com/" + path) return [];
+        return [[owner, reviewer, "Reviews", "Merged " + path, path]];
+      }
+      const endpoint = base + "issues/" + number;
+      const rows = await get(endpoint + "/comments?per_page=100");
+      const seen = new Set([key(owner)]), edges = [];
+      for (const row of rows) {
+        const writer = account(row.user);
+        if (!writer || seen.has(key(writer)) || !Number.isSafeInteger(row.id) ||
+            row.issue_url !== "https://api.github.com/" + endpoint ||
+            row.html_url !== "https://github.com/" + path + "#issuecomment-" + row.id) continue;
+        seen.add(key(writer));
+        edges.push([owner,writer,mode,"Commented on " + path,path + "#issuecomment-" + row.id]);
+      }
+      return edges;
+    });
+  }
+
   async function followers(id) {
     const users = await get("users/" + id + "/followers?per_page=100");
     return users.map(account).filter(Boolean).map(b => [
@@ -311,8 +366,9 @@ export function createDiscovery({
       const stored = new Map(missing.map((k,i) => [k,values[i]]));
       return keys.flatMap((k,i) => {
         const item = memory.get(k) ?? stored.get(k);
-        return item?.until > now() && item.value?.length
-          ? [{a:names[i],edges:item.value,groups:[]}] : [];
+        const edges = item?.value?.edges ?? item?.value;
+        return item?.until > now() && edges?.length
+          ? [{a:names[i],edges,groups:[]}] : [];
       });
     }
     const people = await read(ids.filter(validLogin).slice(0,100), "updated");
@@ -341,7 +397,7 @@ export function createDiscovery({
       return memory.get(k) || cache?.get(k);
     }));
     if (!current()) throw new ServiceError("Search cancelled", "cancel");
-    const warm = samples.findIndex(item => item?.until > now() && item.value?.length);
+    const warm = samples.findIndex(item => item?.until > now() && (item.value?.edges ?? item.value)?.length);
     if (warm >= 0) return candidates[warm];
     return queue("pick/" + candidates.map(key).join("/"), async () => {
       const params = new URLSearchParams({q: query, per_page: 100, sort: "updated"});
@@ -361,5 +417,5 @@ export function createDiscovery({
       return people.map(account).filter(Boolean);
     });
   }
-  return { boundary, cachedEndpoint, social, recheckFollowers, comments, code, publicMembers, pickFollower, cachedFollowerWork };
+  return { commentSample, authored, participants, boundary, cachedEndpoint, social, recheckFollowers, comments, code, publicMembers, pickFollower, cachedFollowerWork };
 }

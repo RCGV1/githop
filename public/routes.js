@@ -89,7 +89,7 @@ export function browserRoutes({ base, legends, api }) {
       ).values(),
     ];
     const profiles = [],
-      neighbors = [];
+      neighbors = [], threads = [];
     const ensure = () => {
       if (!current()) throw new ServiceError("Search cancelled", "cancel");
     };
@@ -163,7 +163,11 @@ export function browserRoutes({ base, legends, api }) {
         profile.edges.push(...social.edges);
         profile.groups.push(...social.groups);
         ensure();
-        if (needsComments) profile.edges.push(...(await api.comments(id)));
+        if (needsComments) {
+          const sample = api.commentSample ? await api.commentSample(id) : {edges:await api.comments(id), threads:[]};
+          profile.edges.push(...sample.edges);
+          threads.push(...sample.threads);
+        }
         ensure();
         if (active.some((m) => m === "Reviews" || m === "Files")) {
           const code = await api.code(id);
@@ -263,6 +267,7 @@ export function browserRoutes({ base, legends, api }) {
         }
       }
     }
+    let rankedFollowers = false;
     // Only the source's followers have a usable outbound edge. Allow
     // one batch ranking query plus unused slots from the two bridge reads.
     if (b && remaining && !problem && !reached(result) && needsComments &&
@@ -271,6 +276,7 @@ export function browserRoutes({ base, legends, api }) {
         ensure();
         progress("Checking for a path through followers…");
         try {
+          rankedFollowers = followers.length > 1;
           const id = await api.pickFollower(followers, current);
           ensure();
           if (id && followers.includes(id)) {
@@ -284,6 +290,7 @@ export function browserRoutes({ base, legends, api }) {
               const contact = collaborators(edges, id).find(name => !known.has(name.toLowerCase()));
               if (contact) {
                 progress("Checking shared work through @" + contact + "…");
+                remaining--;
                 const extra = await api.comments(contact, "comments");
                 ensure();
                 profiles.push({a:contact, edges:extra, groups:[]});
@@ -295,6 +302,42 @@ export function browserRoutes({ base, legends, api }) {
           if (err.code === "cancel") throw err;
           problem = err;
         }
+      }
+    }
+    if (!rankedFollowers) remaining++;
+    // Use only spare reads from the three-call fallback ceiling. An exhausted
+    // collaborator search can still inspect a thread instead of ranking followers.
+    if (b && !problem && !reached(result) && needsComments && api.participants) {
+      try {
+        const usable = t => active.includes(t.mode) || (t.merged && active.includes("Reviews"));
+        let candidates = threads.filter(usable);
+        if (!candidates.length && remaining >= 2 && api.authored && live.length) {
+          ensure();
+          progress("Checking older issues and pull requests…");
+          remaining--;
+          candidates = (await api.authored(live[0])).filter(usable);
+          ensure();
+        }
+        const counts = new Map();
+        for (const t of candidates) counts.set(t.owner, (counts.get(t.owner) ?? 0) + 1);
+        const score = t => Math.min(3, counts.get(t.owner)) + Number(t.mode === "PRs") +
+          Number(t.merged) + Math.log2(1 + Math.min(30,t.count));
+        const best = candidates.sort((x,y) => score(y)-score(x))[0];
+        if (best && remaining > 0) {
+          ensure();
+          progress("Checking participants in " + best.path + "…");
+          const merge = best.merged && active.includes("Reviews") &&
+            (best.count < 2 || !active.includes(best.mode));
+          const edges = await api.participants(best, merge);
+          ensure();
+          if (edges.length) {
+            profiles.push({a:best.owner,edges,groups:[]});
+            result = calculate();
+          }
+        }
+      } catch (err) {
+        if (err.code === "cancel") throw err;
+        problem = err;
       }
     }
     // Only spend a freshness check after every existing route has missed.
@@ -340,6 +383,7 @@ export function browserRoutes({ base, legends, api }) {
       if (!problem && live.length) {
         const target = b.toLowerCase(), threads = new Map();
         function consider(left, right, mode, path, onRoute) {
+          path = path?.split("#")[0];
           if (!["PRs","Issues","Reviews"].includes(mode) ||
               !/^[a-z0-9-]+\/[\w.-]+\/(?:pull|issues)\/[1-9]\d{0,9}$/i.test(path)) return;
           const project = path.split("/")[0].toLowerCase();

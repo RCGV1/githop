@@ -1,9 +1,11 @@
+import { bindUsername, username, validUsername } from "./username.js";
 import "./board.js";
 import { showAward, connectorAward } from "./awards.js";
 import { showSponsors, sponsors } from "./sponsor.js";
 showSponsors(sponsors);
 const $ = id => document.getElementById(id);
 const form = $("checkCount"), status = $("myCount");
+bindUsername(form.elements[0]);
 let period = "all", sequence = 0, refreshId = 0;
 const number = new Intl.NumberFormat("en-US");
 function entry({login,hits}, rank, feature) {
@@ -71,8 +73,8 @@ function dialog(html) {
 }
 async function check() {
   const id=++sequence;
-  const login=form.elements[0].value.trim().replace(/^@/,"");
-  if(!/^[a-z0-9-]{1,39}$/i.test(login)){status.textContent="Enter a GitHub username.";return;}
+  const login=username(form.elements[0].value);
+  if(!validUsername(login)){status.textContent="Enter a GitHub username.";return;}
   status.textContent="Checking…";
   try {
     const res=await fetch("/connectors?"+new URLSearchParams({period,login}),{referrerPolicy:"no-referrer"});

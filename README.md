@@ -65,3 +65,15 @@ Production uses the GitHop OAuth app for public GitHub reads. Configure `GITHUB_
 Before and after publishing, check that both names appear as secrets in the production bindings. Without either value the verifier falls back to unauthenticated requests, which may exhaust the shared IP quota. An on-demand status alone only confirms verification is enabled. Check for a verified result in `/hop-status` after a new eligible suggestion, then confirm the evidence appears in `/hop-index` after the feed cache expires.
 
 The six API paths in `assets.run_worker_first` must match `apiPaths` in `server/endpoints.mjs`. Keep the static `404.html` and `not_found_handling` together with that list. Direct Workers API uploads must forward both asset settings under `assets.config`. Verify a missing URL returns the GitHop HTML page with status 404 and that `/hop-status` returns JSON.
+
+## Replay a public activity sample
+
+After building with the public snapshot, stream one [GH Archive](https://www.gharchive.org/) hour into the offline benchmark. It makes no GitHub calls, writes no records and prints only totals. Set `SKIP_OWNERS` to a comma-separated list of repository owners to exclude.
+
+```sh
+curl -fsSL https://data.gharchive.org/2021-09-14-10.json.gz | gzip -dc | node replay.mjs
+```
+
+The benchmark excludes previously indexed accounts and samples people seen on at most two threads in that hour. It uses the curated graph without supplemental archive imports. Independent reverse BFS finds which accounts can reach Linus using the graph plus all sampled public comments and merges. Up to 100 reachable accounts are selected in deterministic hash order. Each cold search sees only simulated GitHub responses for the requested activity. The baseline disables the extra discussion check. The replay validates every returned hop and measures shortest paths against the reference graph.
+
+This tests retrieval on a limited historical slice. It omits live follow lists, memberships, recent activity and the rest of GitHub history. Its success rate cannot be extrapolated to site traffic.
