@@ -2,6 +2,13 @@ import { isGhost, excluded } from "./accounts.js";
 import { search, modes } from "./graph.js";
 import { validLogin, collaborators, ServiceError } from "./discovery.js";
 
+const detourHops = 6;
+
+function interleave(lists) {
+  return Array.from({length:Math.max(0,...lists.map(list=>list.length))},
+    (_,i)=>lists.map(list=>list[i])).flat();
+}
+
 // Look beyond the first collaborator's project when the next lead is
 // a single conversation. A repo is only a way to choose which PR to verify.
 function mergerCandidate(sample, id, first, second) {
@@ -24,6 +31,30 @@ function mergerCandidate(sample, id, first, second) {
   // Prefer a discussion on repeated work. API order breaks ties by recency.
   return sample.authored.filter(t => t.merged && merges.get(t.project.toLowerCase()) >= 2)
     .sort((a,b) => b.count-a.count)[0];
+}
+
+// Preserve the strongest contact. Among equally frequent runners-up,
+// give a second repository owner a chance before revisiting the first.
+export function variedContacts(edges, id) {
+  const ranked = collaborators(edges,id);
+  if (ranked.length < 3) return ranked;
+  const projects = new Map(), work = new Map();
+  for (const [a,b,mode,,url] of edges) {
+    if (!["PRs","Issues","Reviews"].includes(mode) || !url) continue;
+    const peer = a.toLowerCase() === id.toLowerCase() ? b : a;
+    if (!projects.has(peer)) {
+      projects.set(peer,new Set());
+      work.set(peer,new Set());
+    }
+    projects.get(peer).add(url.split("/")[0].toLowerCase());
+    work.get(peer).add(url);
+  }
+  const first = projects.get(ranked[0]), second = work.get(ranked[1]);
+  if (!first || !second) return ranked;
+  const at = ranked.findIndex((peer,i) => i > 0 && work.get(peer)?.size === second.size &&
+    [...projects.get(peer)].some(org => !first.has(org)));
+  if (at > 1) ranked.splice(1,0,...ranked.splice(at,1));
+  return ranked;
 }
 
 export function browserRoutes({ base, legends, api }) {
@@ -112,7 +143,7 @@ export function browserRoutes({ base, legends, api }) {
           .map((id) => [id.toLowerCase(), id]),
       ).values(),
     ];
-    const profiles = [],
+    const localWork = [], profiles = [],
       neighbors = [], threads = [];
     const ensure = () => {
       if (!current()) throw new ServiceError("Search cancelled", "cancel");
@@ -134,7 +165,7 @@ export function browserRoutes({ base, legends, api }) {
     const sampleWork = (...args) => optionalSearch(api.commentSample(...args),
       {edges:[],threads:[],authored:[],full:false});
     function calculate() {
-      const find = search(profiles.length ? [...base, ...profiles] : base, a, active);
+      const find = search(profiles.length || localWork.length ? [...base, ...profiles, ...localWork] : base, a, active);
       finalGraph = find;
       if (b) {
         const [path = null, ...alternatives] = find.routes(b);
@@ -155,8 +186,21 @@ export function browserRoutes({ base, legends, api }) {
     const coveredPair = b && (isLegend || covered.has(b.toLowerCase())) &&
       (covered.has(source) || featured.has(source));
     let precomputed = coveredPair ? calculate() : null;
+    if (precomputed && reached(precomputed)) precomputed.precomputed = true;
+    if (b && live.length && api.cachedWork && (precomputed?.paths[b]?.length ?? Infinity) > 2) {
+      // Work from earlier searches can bridge two otherwise unknown sides.
+      // Keep it out of the leads sent to the verifier.
+      localWork.push(...await api.cachedWork());
+      ensure();
+      if (localWork.length) {
+        const joined = calculate();
+        // A cache match can shorten a shared chain. Do not let a long
+        // cache-only match suppress normal endpoint discovery.
+        if (joined.paths[b] && (precomputed?.paths[b] || joined.paths[b].length < detourHops))
+          precomputed = joined;
+      }
+    }
     const hit = precomputed && reached(precomputed);
-    if(hit) precomputed.precomputed = true;
     if(hit && precomputed.paths[b].length>1 && live.length){
       if(api.cachedEndpoint){
         for(const id of live){
@@ -192,62 +236,84 @@ export function browserRoutes({ base, legends, api }) {
         }
       }
     }
-    for (const id of hit ? [] : live) {
+    // Start both endpoints together. Discovery serializes actual GitHub
+    // reads. Join in endpoint order so network timing cannot affect ranking.
+    const endpointWork = await Promise.all((hit ? [] : live).map(async id => {
       ensure();
       progress("Checking public activity for @" + id + "…");
       const profile = { a: id, groups: [], edges: [] };
-      profiles.push(profile);
+      let sample, error;
       try {
         const social = await api.social(id, id.toLowerCase() === source);
         profile.edges.push(...social.edges);
         profile.groups.push(...social.groups);
         ensure();
         if (needsComments) {
-          const sample = api.commentSample
-            ? await sampleWork(id, "updated", id === live[0])
+          sample = api.commentSample
+            ? await sampleWork(id, "updated", true)
             : {edges:await comments(id), threads:[]};
-          if (id === live[0]) firstWork = sample;
           profile.edges.push(...sample.edges);
-          threads.push(...sample.threads);
         }
-        ensure();
-        // An isolated author has no contact to expand yet. Trade the
-        // recent-events page for one more verified step from a respondent.
-        useEventSlot = !!(b && live.length === 1 && api.participants && active.includes("Reviews") &&
-          active.includes("Social") && firstWork?.authored?.some(t => t.merged || active.includes(t.mode)) &&
-          !firstWork.full &&
-          !profile.edges.length && !profile.groups.length);
-        if (!useEventSlot && active.some((m) => m === "Reviews" || m === "Files")) {
+      } catch (err) {
+        if (err.code === "cancel") throw err;
+        error = err;
+      }
+      return {profile,sample,error};
+    }));
+    ensure();
+    for (const {profile,sample,error} of endpointWork) {
+      if (error?.code === "missing" && !indexed.has(profile.a.toLowerCase()) &&
+          !profile.edges.length) throw error;
+      if (error) problem = error;
+      profiles.push(profile);
+      if (sample) threads.push(...sample.threads);
+    }
+    firstWork = endpointWork[0]?.sample;
+    // A short connection through the work already returned needs no
+    // speculative event read. Keep event discovery for misses and detours.
+    const early = !hit && b && needsComments && profiles.some(p=>p.edges.length) ? calculate() : null;
+    const short = !limitedSearch && early?.paths[b]?.length < detourHops;
+    let codeChanged = false;
+    for (const {profile,error} of endpointWork) {
+      const id = profile.a;
+      useEventSlot = !!(b && live.length === 1 && api.participants && active.includes("Reviews") &&
+        active.includes("Social") && firstWork?.authored?.some(t => t.merged || active.includes(t.mode)) &&
+        !firstWork.full && !profile.edges.length && !profile.groups.length);
+      if (!short && !error && !useEventSlot && active.some(m => m === "Reviews" || m === "Files")) {
+        try {
+          ensure();
           const code = await api.code(id);
+          if (code.edges.length || code.groups.length) codeChanged = true;
           profile.activity = code.activity;
           profile.orgHints = code.orgHints;
           profile.edges.push(...code.edges);
           profile.groups.push(...code.groups);
+        } catch (err) {
+          if (err.code === "cancel") throw err;
+          problem = err;
         }
-      } catch (err) {
-        if (err.code === "cancel") throw err;
-        if (
-          err.code === "missing" &&
-          !indexed.has(id.toLowerCase()) &&
-          !profile.edges.length
-        )
-          throw err;
-        problem = err;
       }
-      neighbors.push(collaborators(profile.edges, id));
+      neighbors.push(variedContacts(profile.edges,id));
     }
     ensure();
-    let result = hit ? precomputed : calculate();
+    let result = hit ? precomputed : (early && !codeChanged ? early : calculate());
     const canFollow = b && needsComments && active.includes("Social");
-    let followers = [];
+    let followers = [], socialLeads = [], following = [];
     if (canFollow && !problem && !reached(result)) {
       const start = profiles.find(p => p.a.toLowerCase() === source);
       followers = (start?.edges ?? [])
         .filter(([from,to,mode]) => mode === "Social" && from.toLowerCase() === source &&
           validLogin(to) && to.toLowerCase() !== source && !featured.has(to.toLowerCase()))
         .map(edge => edge[1]);
-      if (followers.length && api.cachedFollowerWork) {
-        const cached = await api.cachedFollowerWork(followers);
+      const target = b.toLowerCase();
+      const end = profiles.find(p => p.a.toLowerCase() === target);
+      following = (end?.edges ?? [])
+        .filter(([from,to,mode]) => mode === "Social" && to.toLowerCase() === target &&
+          validLogin(from) && from.toLowerCase() !== target && !featured.has(from.toLowerCase()))
+        .map(edge => edge[0]);
+      socialLeads = [...new Set(interleave([followers,following]).filter(Boolean))];
+      if (socialLeads.length && api.cachedFollowerWork) {
+        const cached = await api.cachedFollowerWork(socialLeads);
         ensure();
         if (cached.length) {
           profiles.push(...cached);
@@ -255,10 +321,11 @@ export function browserRoutes({ base, legends, api }) {
         }
       }
     }
+    // Roster overlap can connect both ends through a previously unknown member.
     // Only expand public memberships on a miss. Share the two-request
     // fallback budget with discussion lookups, even for two live endpoints.
     let remaining = 2;
-    let merger;
+    let merger, contactWork;
     if (b && !problem && !reached(result) && active.includes("Orgs") && api.publicMembers) {
       // Reserve a lookup for a known collaborator before trying a second roster.
       const reserve = needsComments && neighbors.some(list => list.length) ? 1 : 0;
@@ -276,7 +343,7 @@ export function browserRoutes({ base, legends, api }) {
           const members = await api.publicMembers(group[1]);
           ensure();
           for (const member of members) {
-            const name = indexed.get(member.toLowerCase()) || featured.get(member.toLowerCase());
+            const name = indexed.get(member.toLowerCase()) || featured.get(member.toLowerCase()) || member;
             if (name && validLogin(name)) profiles.push({a:name,edges:[],groups:[group]});
           }
           result = calculate();
@@ -292,10 +359,7 @@ export function browserRoutes({ base, legends, api }) {
         [a, b].filter(Boolean).map((id) => id.toLowerCase()),
       );
       // Alternate endpoints and stop at the first viable bridge.
-      const choices = Array.from(
-        { length: Math.max(0, ...neighbors.map((list) => list.length)) },
-        (_, i) => neighbors.map((list) => list[i]),
-      ).flat();
+      const choices = interleave(neighbors);
 
       for (const id of choices) {
         if (!id || seen.has(id.toLowerCase())) continue;
@@ -313,7 +377,10 @@ export function browserRoutes({ base, legends, api }) {
         ensure();
         progress("Checking shared work through @" + id + "…");
         try {
-          const edges = await comments(id, "comments");
+          if (api.commentSample && live.length === 1 && choices.length === 1 && !socialLeads.length &&
+              firstWork?.authored && !firstWork.full && !firstWork.authored.length && !threads.length)
+            contactWork = await sampleWork(id,"comments",true);
+          const edges = contactWork?.edges ?? await comments(id, "comments");
           ensure();
           profiles.push({ a: id, edges, groups: [] });
           result = calculate();
@@ -325,18 +392,18 @@ export function browserRoutes({ base, legends, api }) {
       }
     }
     let rankedFollowers = false;
-    // Only the source's followers have a usable outbound edge. Allow
-    // one batch ranking query plus unused slots from the two bridge reads.
+    // Interleave only links that point out of the source or into the target.
+    // Both ends share one ranking query and the two bridge reads.
     if (b && !merger && remaining && !problem && !reached(result) && needsComments &&
         active.includes("Social") && api.pickFollower) {
-      if (followers.length) {
+      if (socialLeads.length) {
         ensure();
         progress("Checking for a path through followers…");
         try {
-          rankedFollowers = followers.length > 1;
-          const id = await optionalSearch(api.pickFollower(followers, current), followers[0]);
+          rankedFollowers = socialLeads.length > 1;
+          const id = await optionalSearch(api.pickFollower(socialLeads, current), socialLeads[0]);
           ensure();
-          if (id && followers.includes(id)) {
+          if (id && socialLeads.includes(id)) {
             const edges = await comments(id);
             ensure();
             profiles.push({a:id, edges, groups:[]});
@@ -344,7 +411,9 @@ export function browserRoutes({ base, legends, api }) {
             result = calculate();
             if (remaining && !reached(result)) {
               const known = new Set(profiles.map(p => p.a.toLowerCase()));
-              const contact = collaborators(edges, id).find(name => !known.has(name.toLowerCase()));
+              const opposite = followers.includes(id) ? following : followers;
+              const contact = [...opposite,...collaborators(edges,id)]
+                .find(name => !known.has(name.toLowerCase()));
               if (contact) {
                 progress("Checking shared work through @" + contact + "…");
                 remaining--;
@@ -369,6 +438,15 @@ export function browserRoutes({ base, legends, api }) {
         const usable = t => active.includes(t.mode) || (t.merged && active.includes("Reviews"));
         let candidates = threads.filter(usable);
         let savedLookup = false;
+        if (contactWork && !candidates.length) {
+          const seen = new Set(firstWork.edges.map(e=>e[4]));
+          candidates = [...(contactWork.authored ?? []),...contactWork.threads]
+            .filter(t => usable(t) && !seen.has(t.path));
+        }
+        if (!candidates.length && live.length === 2 && remaining >= 2) {
+          candidates = endpointWork.flatMap(({sample}) => sample?.full ? [] : sample?.authored ?? []).filter(usable);
+          savedLookup = candidates.length > 0;
+        }
         if (!candidates.length && remaining >= 2 && api.authored && live.length) {
           // A complete combined page replaces the separate author search.
           // Reserve exactly its two original slots, even if a third is free.
@@ -388,13 +466,14 @@ export function browserRoutes({ base, legends, api }) {
         const score = t => Math.min(3, counts.get(t.owner)) + Number(t.mode === "PRs") +
           Number(t.merged) + Math.log2(1 + Math.min(30,t.count));
         async function expandRespondent(contact, previous) {
+          const detour = reached(result);
           const probe = await sampleWork(contact,"comments",true);
           ensure();
           if (probe.edges.length) {
             profiles.push({a:contact,edges:probe.edges,groups:[]});
             result = calculate();
           }
-          if (reached(result)) return;
+          if (reached(result) && (!detour || result.paths[b].length < detourHops)) return;
           const next = [...(probe.authored ?? []),...probe.threads]
             .filter(t => usable(t) && t.path !== previous)
             .sort((x,y) => score(y)-score(x))[0];
@@ -402,7 +481,7 @@ export function browserRoutes({ base, legends, api }) {
             !profiles.some(p => p.a.toLowerCase() === id.toLowerCase()));
           if (next) return api.participants(next,next.merged && active.includes("Reviews"));
           if (peer) return comments(peer,"comments");
-          if (api.boundary) return api.boundary(contact,live[0].toLowerCase() === source);
+          if (!reached(result) && api.boundary) return api.boundary(contact,live[0].toLowerCase() === source);
         }
         const best = merger ?? candidates.sort((x,y) => score(y)-score(x))[0];
         if (best && remaining > 0) {
@@ -433,13 +512,18 @@ export function browserRoutes({ base, legends, api }) {
             }
             result = calculate();
           }
-          if (savedLookup && !reached(result)) {
+          // A newly verified respondent can land on a long archive chain.
+          // Use the saved reads to check for a shortcut from that person.
+          const path = result.paths[b];
+          const adjacent = live[0]?.toLowerCase() === source ? path?.[0]?.to : path?.at(-1)?.from;
+          const detour = useEventSlot && path?.length >= detourHops && archive.has(adjacent?.toLowerCase());
+          if (savedLookup && (!path || detour)) {
             ensure();
             let extra;
             if (!merge && best.merged && active.includes("Reviews")) {
               extra = await api.participants(best,true);
             } else {
-              const contact = collaborators(edges,best.owner).find(id =>
+              const contact = detour ? adjacent : collaborators(edges,best.owner).find(id =>
                 !profiles.some(p => p.a.toLowerCase() === id.toLowerCase()));
               if (contact && useEventSlot) extra = await expandRespondent(contact,best.path);
               else if (contact) extra = await comments(contact,"comments");

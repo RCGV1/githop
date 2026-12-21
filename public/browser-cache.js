@@ -35,6 +35,19 @@ export function profileCache() {
     }
   }
   return {
+    async workEntries() {
+      try {
+        const store = (await open()).transaction("samples").objectStore("samples");
+        const read = req => new Promise((resolve,reject) => {
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+        const [keys,values] = await Promise.all([
+          read(store.getAllKeys(null,64)),read(store.getAll(null,64))
+        ]);
+        return keys.map((key,i)=>[key,values[i]]);
+      } catch { return []; }
+    },
     // One read-only transaction, even for a full page of followers.
     async getMany(ids) {
       if (!ids.length) return [];

@@ -208,16 +208,31 @@ if (process.env.SAMPLE_OUT) {
   fs.writeFileSync(process.env.SAMPLE_OUT,sample.map(n=>hash(lower(n))).join("\n")+"\n",
     {flag:"wx",mode:0o600});
 }
+// Select the cohort first. Both implementations must see the same build
+// and optional saved feed, including endpoints the archive already covers.
+const packaged = process.env.REPLAY_PACKAGED === "1";
+let measuredBase = base, expected = distance, referenceNext = next;
+if (packaged) {
+  assert.ok(!process.env.REPLAY_PRELOAD && !process.env.REPLAY_PRIOR_GRAPH,
+    "Compare packaged routing separately from index changes");
+  const feed = process.env.REPLAY_FEED ? JSON.parse(fs.readFileSync(process.env.REPLAY_FEED)) : [];
+  measuredBase = (feed.some(p=>p.sharedHop) ? profiles.filter(p=>!p.sharedHop) : profiles).concat(feed);
+  include(measuredBase);
+  ({distance:expected,next:referenceNext}=reverseBFS());
+}
 const results = new Map();
 const missed = {}, afterMissed = {};
 const totals = {malformed,eligible:eligible.length,reachable:reachable.length,sampled:sample.length,
-  before:0,after:0,moreCalls:0,lost:0,gained:0,beforeShortest:0,shortest:0,beforeCalls:0,afterCalls:0,maxCalls:0};
+  before:0,after:0,moreCalls:0,lost:0,gained:0,shorter:0,longer:0,beforeShortest:0,shortest:0,beforeCalls:0,afterCalls:0,maxCalls:0};
 for (const name of sample) {
-  const prev = await measure(name,true), now = await measure(name,false);
+  const prev = await measure(name,true,measuredBase,expected);
+  const now = await measure(name,false,measuredBase,expected);
+  if (prev.hops && now.hops && now.hops < prev.hops) totals.shorter++;
+  if (prev.hops && now.hops > prev.hops) totals.longer++;
   if (!prev.hops || !now.hops) {
     let id=lower(name), depth=0;
-    while (next.has(id)) {
-      const to = next.get(id);
+    while (referenceNext.has(id)) {
+      const to = referenceNext.get(id);
       if (!incoming.get(to)?.has(id) || !archivePairs.has(id+"/"+to)) break;
       depth++;
       id=to;
@@ -235,8 +250,8 @@ for (const name of sample) {
   if (now.hops) totals.after++;
   if (prev.hops && !now.hops) totals.lost++;
   if (!prev.hops && now.hops) totals.gained++;
-  if (prev.hops === distance.get(lower(name))) totals.beforeShortest++;
-  if (now.hops === distance.get(lower(name))) totals.shortest++;
+  if (prev.hops === expected.get(lower(name))) totals.beforeShortest++;
+  if (now.hops === expected.get(lower(name))) totals.shortest++;
   totals.beforeCalls += prev.calls;
   totals.afterCalls += now.calls;
   totals.maxCalls = Math.max(totals.maxCalls,now.calls);
@@ -273,7 +288,7 @@ if (process.env.REPLAY_PRIOR_GRAPH) {
     if (now.calls>prev.calls) stats.moreCalls++;
   }
   console.log({packaged:stats});
-} else if (process.env.REPLAY_FEED) {
+} else if (!packaged && process.env.REPLAY_FEED) {
   const feed = JSON.parse(fs.readFileSync(process.env.REPLAY_FEED));
   include(feed);
   const graph = base.concat(feed), reference=reverseBFS().distance;

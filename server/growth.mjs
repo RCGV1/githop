@@ -166,10 +166,34 @@ function profilesFor(links){
   return [...byAuthor.values()];
 }
 
+// Repeated work in a disconnected community is a useful signal even
+// without search histories. Require distinct collaborators AND threads.
+// Neither a repeated hint nor a crowd on one issue earns extra priority.
+export function disconnectedWork(profiles,index) {
+  const records = new Map();
+  for(const {edges} of profiles)for(const [a,b,mode,,url] of edges) {
+    if(!["Issues","PRs","Reviews"].includes(mode) || !url)continue;
+    const thread=url.split("#")[0].toLowerCase();
+    for(const [id,other] of [[a.toLowerCase(),b.toLowerCase()],[b.toLowerCase(),a.toLowerCase()]]) {
+      if(index["user/"+id]?.[2] || id===other || excluded(id) || excluded(other))continue;
+      if(!records.has(id))records.set(id,{people:new Set(),threads:new Set()});
+      const record=records.get(id);
+      record.people.add(other);
+      record.threads.add(thread);
+    }
+  }
+  const gaps=new Map();
+  for(const [id,{people,threads}] of records) {
+    const count=Math.min(people.size,threads.size);
+    if(count>=2)gaps.set(id,count);
+  }
+  return gaps;
+}
+
 // Targets are in requests, not jobs. Borrow unused capacity for new
 // evidence, never for rechecks. No client supplies a lane or a score.
 export const targets={bridge:250,expand:150,explore:75,recheck:25};
-export function chooseJob(rows,index,spent,day,left){
+export function chooseJob(rows,index,spent,day,left,gaps=new Map()){
   const choices=[];
   for(const row of rows){
     const cost=callCost(row.org);
@@ -182,7 +206,9 @@ export function chooseJob(rows,index,spent,day,left){
     const used=spent[lane]??0;
     if(row.refresh && used+cost>targets.recheck)continue;
     const age=row.refresh ? 0 : Math.min(7,Math.max(0,day+7-row.expires));
-    const score=Math.log2(1+estimatedGain(row.org,index))+3*age+
+    // A follower of an isolated account can lead outward to a root.
+    const gap=list?.kind==="followers" && !tag ? gaps.get(list.name)??0 : 0;
+    const score=Math.log2(1+estimatedGain(row.org,index))+3*age+Math.min(4,gap)+
       (tag===1 ? 4 : tag===2 ? 2 : 0);
     choices.push({key:row.org,lane,score,ratio:used/targets[lane],refresh:!!row.refresh});
   }
@@ -287,7 +313,8 @@ export async function drainOne(db,now=Date.now(),request=fetch,reach=()=>({})){
   }
   const view=await coverage(db,await reach(),now);
   const {index}=view;
-  const {key,lane,refresh}=chooseJob(jobs,index,spent,day,left);
+  if(!view.gaps)view.gaps=disconnectedWork(view.profiles,index);
+  const {key,lane,refresh}=chooseJob(jobs,index,spent,day,left,view.gaps);
   const thread=threadKey(key), list=listKey(key);
   // Reserve both reads up front. On failure a crashed isolate may waste a
   // slot, but can never spend an unreserved call. Refund unused reads below.
@@ -366,8 +393,10 @@ export async function drainOne(db,now=Date.now(),request=fetch,reach=()=>({})){
     const updated=links.length ? extendReach(view.base,profiles) : index;
     const added=Object.keys(updated).filter(k=>updated[k][2] && !index[k]?.[2]).length;
     const done=await finish(outcome??state,added,writes);
+    const gaps = !list && !refresh && links.length && !added
+      ? disconnectedWork(profiles,updated) : undefined;
     if(refresh)growthCache.delete(db);
-    else if(links.length)growthCache.set(db,{...view,profiles,index:updated});
+    else if(links.length)growthCache.set(db,{...view,profiles,index:updated,gaps});
     // Expand at most one new collaborator per verified discussion sample.
     // Follow lists and rechecks cannot trigger more expansion.
     if(!list && !refresh && added){
@@ -379,6 +408,12 @@ export async function drainOne(db,now=Date.now(),request=fetch,reach=()=>({})){
       }
       const best=[...candidates].sort((a,b)=>b[1]-a[1])[0];
       if(best)await enqueue(db,"following/"+best[0],day).catch(()=>{});
+    }else if(gaps?.size){
+      // Only nominate someone just verified, never recursively crawl lists.
+      const touched=new Set(links.flatMap(l=>[l.owner.toLowerCase(),l.writer.toLowerCase()]));
+      const candidate=[...touched].filter(id=>gaps.has(id))
+        .sort((a,b)=>gaps.get(b)-gaps.get(a) || a.localeCompare(b))[0];
+      if(candidate)await enqueue(db,"followers/"+candidate,day).catch(()=>{});
     }
     return done;
   } catch {

@@ -260,6 +260,22 @@ export function createDiscovery({
       ]);
     });
   }
+  // Reuse only verified work edges. Never turn search leads, rosters,
+  // stale follower lists or a cached error into an inferred relationship.
+  async function cachedWork() {
+    const entries = new Map([...(await cache?.workEntries?.() ?? []), ...memory]);
+    const profiles = [];
+    for (const [name,item] of entries) {
+      if (!/^(updated|comments|code2|merge|replies)\//.test(name) ||
+          !(item?.until > now()) || item.missing) continue;
+      const edges = item.value?.edges ?? item.value;
+      if (!Array.isArray(edges)) continue;
+      const work = edges.filter(e => Array.isArray(e) && validLogin(e[0]) &&
+        validLogin(e[1]) && ["PRs","Issues","Reviews"].includes(e[2]));
+      if (work.length) profiles.push({a:work[0][0],edges:work,groups:[]});
+    }
+    return profiles;
+  }
   async function cachedEndpoint(id) {
     const entries = ["profile","updated","comments","code2","first","last","orgs"].map(k=>k+"/"+key(id));
     const missing = entries.filter(k=>!memory.has(k));
@@ -458,5 +474,5 @@ export function createDiscovery({
       return people.map(account).filter(Boolean);
     });
   }
-  return { commentSample, authored, participants, boundary, cachedEndpoint, social, recheckFollowers, comments, code, publicMembers, pickFollower, cachedFollowerWork };
+  return { cachedWork, commentSample, authored, participants, boundary, cachedEndpoint, social, recheckFollowers, comments, code, publicMembers, pickFollower, cachedFollowerWork };
 }

@@ -268,7 +268,7 @@ async function run(value, guess = null, via = "", legend = null) {
     track(searchEvent(!!selected, result.githubRequests, result.precomputed));
     if (!openedResult && result.communityEligible) {
       countPath(selected);
-      if (!legend) suggestProject(result.resourceHints ?? result.orgHints);
+      if (!legend) suggestProject(result.resourceHints ?? result.orgHints, !selected && !result.partial);
     }
   } catch (e) {
     if (n === serial) {

@@ -478,3 +478,39 @@ test("Growth counters cannot be forged through the public event allowlist",async
     assert.equal(await intake("/events",JSON.stringify({event}),()=>assert.fail()),400);
   }
 });
+
+import {disconnectedWork} from "./server/growth.mjs";
+test("A recurring gap needs multiple verified collaborators and artifacts",()=>{
+  const row=(id,n)=>["alice",id,"Issues","work","team/project/issues/"+n+"#issuecomment-1"];
+  const gaps=edges=>disconnectedWork([{edges}],{});
+  assert.equal(gaps([row("bob",1),row("cy",1)]).size,0);
+  assert.equal(gaps([row("bob",1),row("bob",2)]).size,0);
+  const edges=[row("bob",1),row("cy",2),row("ghost",3)];
+  const repeated=gaps(edges);
+  assert.deepEqual([...repeated],[["alice",2]]);
+  assert.equal(disconnectedWork([{edges}],{"user/alice":[1,1,1]}).size,0);
+  const choices=["followers/other","followers/alice"].map(org=>({org,expires:17}));
+  assert.equal(chooseJob(choices,{}, {},10,2,repeated).key,"followers/alice");
+});
+
+test("Two disconnected verified threads can queue a single outward lookup and unlock the community",async()=>{
+  const db=store(),day=Date.UTC(2027,4,5);
+  const index={"user/linus":[1,1,1]};
+  const request=url=>{
+    if(url.endsWith("/users/owner"))return Response.json(pull.user);
+    if(url.includes("/owner/followers?"))return Response.json([person(99,"linus")]);
+    const number=Number(url.split("/").at(-1));
+    return Response.json({...pull,number,id:100+number,comments:0,
+      merged_by:person(1000+number,"peer"+number),html_url:"https://github.com/team/project/pull/"+number});
+  };
+  for(let i=1;i<=2;i++){
+    enqueue(db,"team/project/pull/"+i);
+    await drainOne(db,day+i*60000,request,()=>index);
+    assert.equal((await growthStatus(db,day)).pending,i-1);
+  }
+  assert.equal(db.sql.prepare("SELECT org FROM org_samples WHERE state='pending'").get().org,"followers/owner");
+  await drainOne(db,day+180000,request,()=>index);
+  assert.equal((await growthMetrics(db,day)).connected,3);
+  assert.equal((await growthStatus(db,day)).requestsToday,4);
+  assert.equal((await growthStatus(db,day)).pending,0);
+});

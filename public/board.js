@@ -4,12 +4,16 @@ const blocked = () => navigator.globalPrivacyControl || navigator.doNotTrack ===
   localStorage.getItem("githop.optout");
 const enabled = () => !blocked() && localStorage.getItem(preference) !== "0";
 const pending = new Set();
+// Only public leads, held in this tab. Neither the counts nor the outcome
+// are attached to the selected suggestion.
+const gaps = new Map();
 function sync() {
   let allow=false, locked=true;
   try { allow=enabled(); locked=Boolean(blocked()); } catch {}
   if(!allow) {
     pending.forEach(clearTimeout);
     pending.clear();
+    gaps.clear();
   }
   for(const box of [$("countPaths"),$("countHome")]) {
     if (!box) continue;
@@ -33,9 +37,15 @@ window.addEventListener("pageshow",sync);
 
 // Sample at most one public resource per manual search.
 // This request has no route, visitor key or referrer.
-export function suggestProject(hints) {
+export function suggestProject(hints, missed = false) {
   try {
     if (!enabled() || !hints?.length || pending.size>=24) return;
+    if(missed) for(const item of new Set(hints)){
+      const count = gaps.get(item) ?? 0;
+      gaps.delete(item);
+      gaps.set(item,Math.min(count+1,4));
+      if(gaps.size>32)gaps.delete(gaps.keys().next().value);
+    }
     const timer=setTimeout(async()=>{
       pending.delete(timer);
       try {
@@ -46,6 +56,7 @@ export function suggestProject(hints) {
         if(seen.length>=3)return;
         const available=hints.filter(item=>!seen.includes(item));
         if(!available.length)return;
+        if(missed)available.sort((a,b)=>(gaps.get(b)??0)-(gaps.get(a)??0));
         const hint=available[0];
         localStorage.setItem("githop.projects",JSON.stringify({day,seen:[...seen,hint]}));
         await fetch("/project-hint",{method:"POST",headers:{"Content-Type":"application/json"},
