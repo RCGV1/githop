@@ -153,11 +153,14 @@ export function createDiscovery({
     if (!validLogin(id))
       throw new ServiceError("Enter a GitHub username.", "invalid");
   }
-  async function commentSample(id, sort = "updated") {
+  async function commentSample(id, sort = "updated", combine = false) {
     check(id);
+    // Only combine for the live endpoint. Work by an intermediary still gets
+    // a full page of comments. Ignore the endpoint's own threads as edges.
     const sample = await queue(sort + "/" + key(id), async () => {
       const q = new URLSearchParams({
-        q: "commenter:" + id + " -author:" + id,
+        q: "commenter:" + id + (combine ? " OR author:" : " -author:") + id,
+        ...(combine ? {advanced_search:"true"} : {}),
         sort,
         per_page: 100,
       });
@@ -167,8 +170,13 @@ export function createDiscovery({
           "GitHub returned incomplete search results. Try again shortly.",
           "partial",
         );
-      return {edges:discussions(id, data.items), threads:data.items.map(thread).filter(t =>
-        t && key(t.owner) !== key(id) && (t.count > 1 || t.merged))};
+      const items = data.items.map(thread).filter(Boolean);
+      return {
+        edges: discussions(id, data.items),
+        threads: items.filter(t => key(t.owner) !== key(id) && (t.count > 1 || t.merged)),
+        authored: combine ? items.filter(t => key(t.owner) === key(id) && (t.count || t.merged)) : undefined,
+        full: data.items.length >= 100,
+      };
     });
     // Older browser caches contain just the edge list.
     return Array.isArray(sample) ? {edges:sample, threads:[]} : sample;
@@ -311,7 +319,15 @@ export function createDiscovery({
           base = "repos/" + name + "/pulls/" + number,
           url = name + "/pull/" + number;
         const pr = await get(base);
-        if (
+        // A closer can be the person merging someone else's work. The PR
+        // detail we already fetched identifies both sides. Files belong to
+        // the author, so do not attribute them to the merger.
+        if (pr.merged && pr.merged_at && pr.base?.repo?.private === false &&
+            pr.html_url === "https://github.com/" + url &&
+            account(pr.merged_by) && key(pr.merged_by.login) === key(id) &&
+            account(pr.user) && key(pr.user.login) !== key(id)) {
+          edges.push([pr.user.login, pr.merged_by.login, "Reviews", "Merged " + url, url]);
+        } else if (
           pr.merged &&
           pr.user?.login &&
           key(pr.user.login) === key(id) &&

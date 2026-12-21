@@ -570,7 +570,7 @@ test("Older authored work requires a real reply or confirmed public merge", asyn
     const api = createDiscovery({request:async path => {
       calls.push(path);
       const q = new URL(path).searchParams.get("q");
-      if (q?.startsWith("author:visitor ")) return json({items:[
+      if (q === "commenter:visitor OR author:visitor") return json({items:[
         {...issue("visitor"),html_url:url,comments:isIssue?1:0,pull_request:isIssue?undefined:{merged_at:"2020"}},
       ]});
       if (q) return json({items:[]});
@@ -584,7 +584,8 @@ test("Older authored work requires a real reply or confirmed public merge", asyn
     }});
     const result = await create(api)({...search,b:"legend"});
     assert.equal(result.paths.legend?.length??0,["merged","comment"].includes(kind)?1:0);
-    assert.equal(calls.length,6);
+    assert.equal(calls.length,5);
+    assert.equal(new URL(calls.find(u=>u.includes("/search/"))).searchParams.get("advanced_search"),"true");
   }
 });
 
@@ -601,4 +602,51 @@ test("Two failed contacts leave at most one thread read, even with several follo
   }});
   assert.equal((await create(api)({...search,b:"legend"})).paths.legend,null);
   assert.equal(calls,7);
+});
+
+test("A saved author lookup can bridge through a verified respondent in six total requests",async()=>{
+  const calls=[];
+  const api=createDiscovery({request:async url=>{
+    calls.push(url);
+    const q=new URL(url).searchParams.get("q");
+    if(q==="commenter:visitor OR author:visitor") return json({items:[{...issue("visitor"),comments:1}]});
+    if(q==="commenter:respondent -author:respondent") return json({items:[issue("legend",2)]});
+    if(url.includes("/issues/1/comments")) return json([{
+      user:human("respondent"),id:7,issue_url:"https://api.github.com/repos/example/code/issues/1",
+      html_url:"https://github.com/example/code/issues/1#issuecomment-7"
+    }]);
+    return json([]);
+  }});
+  const result=await create(api)({...search,b:"legend"});
+  assert.deepEqual(result.paths.legend.map(e=>e.to),["respondent","legend"]);
+  assert.equal(calls.length,6);
+});
+test("A full combined page still uses a separate author search and never a third read",async()=>{
+  let calls=0;
+  const api=createDiscovery({request:async url=>{
+    calls++;
+    const q=new URL(url).searchParams.get("q");
+    if(q?.startsWith("commenter:"))return json({items:Array.from({length:100},(_,n)=>issue("visitor",n+1))});
+    if(q?.startsWith("author:"))return json({items:[{...issue("visitor"),comments:1}]});
+    return json([]);
+  }});
+  const result=await create(api)({...search,b:"legend"});
+  assert.equal(result.paths.legend,null);
+  assert.equal(calls,6);
+});
+test("A closer's existing PR read can confirm a merge without attributing the author's files",async()=>{
+  for(const merger of ["visitor","somebody"]){
+    let calls=0;
+    const api=createDiscovery({request:async url=>{
+      calls++;
+      if(url.includes("events"))return json([{type:"PullRequestEvent",public:true,actor:human("visitor"),
+        repo:{name:"example/code"},payload:{action:"closed",number:12}}]);
+      return json({user:human("author"),merged_by:human(merger),merged:true,merged_at:"2020",
+        base:{repo:{private:false}},html_url:"https://github.com/example/code/pull/12"});
+    }});
+    const p=await api.code("visitor");
+    assert.equal(p.edges.length,merger==="visitor"?1:0);
+    assert.deepEqual(p.groups,[]);
+    assert.equal(calls,2);
+  }
 });

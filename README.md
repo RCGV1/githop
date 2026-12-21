@@ -68,12 +68,21 @@ The six API paths in `assets.run_worker_first` must match `apiPaths` in `server/
 
 ## Replay a public activity sample
 
-After building with the public snapshot, stream one [GH Archive](https://www.gharchive.org/) hour into the offline benchmark. It makes no GitHub calls, writes no records and prints only totals. Set `SKIP_OWNERS` to a comma-separated list of repository owners to exclude.
+After building with the public snapshot, stream one [GH Archive](https://www.gharchive.org/) hour into the offline benchmark. It makes no GitHub calls and prints only totals. Set `SKIP_OWNERS` to a comma-separated list of repository owners to exclude.
 
 ```sh
 curl -fsSL https://data.gharchive.org/2021-09-14-10.json.gz | gzip -dc | node replay.mjs
 ```
 
-The benchmark excludes previously indexed accounts and samples people seen on at most two threads in that hour. It uses the curated graph without supplemental archive imports. Independent reverse BFS finds which accounts can reach Linus using the graph plus all sampled public comments and merges. Up to 100 reachable accounts are selected in deterministic hash order. Each cold search sees only simulated GitHub responses for the requested activity. The baseline disables the extra discussion check. The replay validates every returned hop and measures shortest paths against the reference graph.
+The benchmark excludes previously indexed accounts and samples people seen on at most two threads in that hour. It uses the curated graph without supplemental archive imports. Independent reverse BFS finds which accounts can reach Linus using the graph plus all sampled public comments and merges. Up to 100 reachable accounts are selected in deterministic hash order. Each cold search sees only simulated GitHub responses for the requested activity. The baseline uses separate commenter and author searches. The comparison combines those searches and can spend the saved read on a participant. The archive depth measures consecutive archive links at the start of one shortest reference path for each baseline miss. The replay validates every returned hop and measures shortest paths against the reference graph.
 
 This tests retrieval on a limited historical slice. It omits live follow lists, memberships, recent activity and the rest of GitHub history. Its success rate cannot be extrapolated to site traffic.
+
+
+For disjoint batches, set `SAMPLE_OUT` to a new private file on the first run and `EXCLUDE_SAMPLE` to that file on the next. The optional files contain linkable hashes of public handles. Keep them outside the repository. To simulate shared evidence, set `REPLAY_FEED` to a local copy of the public hop index, or use an earlier, separate GH Archive hour as below. The simulation applies public comment and merger checks and keeps two passes of links near the packaged graph. It measures a fixed sample chosen before adding the feed. It does not upload anything or simulate D1 scheduling.
+
+```sh
+mkdir -p .private
+curl -fsSL https://data.gharchive.org/2024-02-08-10.json.gz | gzip -dc | node replay-feed.mjs > .private/earlier.json
+curl -fsSL https://data.gharchive.org/2024-02-08-11.json.gz | gzip -dc | REPLAY_FEED=.private/earlier.json node replay.mjs
+```

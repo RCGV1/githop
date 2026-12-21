@@ -94,7 +94,7 @@ export function browserRoutes({ base, legends, api }) {
       if (!current()) throw new ServiceError("Search cancelled", "cancel");
     };
     const needsComments = active.some((m) => m === "Issues" || m === "PRs");
-    let problem, finalGraph;
+    let problem, finalGraph, firstWork;
     function calculate() {
       const find = search(profiles.length ? [...base, ...profiles] : base, a, active);
       finalGraph = find;
@@ -164,7 +164,10 @@ export function browserRoutes({ base, legends, api }) {
         profile.groups.push(...social.groups);
         ensure();
         if (needsComments) {
-          const sample = api.commentSample ? await api.commentSample(id) : {edges:await api.comments(id), threads:[]};
+          const sample = api.commentSample
+            ? await api.commentSample(id, "updated", id === live[0])
+            : {edges:await api.comments(id), threads:[]};
+          if (id === live[0]) firstWork = sample;
           profile.edges.push(...sample.edges);
           threads.push(...sample.threads);
         }
@@ -311,12 +314,20 @@ export function browserRoutes({ base, legends, api }) {
       try {
         const usable = t => active.includes(t.mode) || (t.merged && active.includes("Reviews"));
         let candidates = threads.filter(usable);
+        let savedLookup = false;
         if (!candidates.length && remaining >= 2 && api.authored && live.length) {
-          ensure();
-          progress("Checking older issues and pull requests…");
-          remaining--;
-          candidates = (await api.authored(live[0])).filter(usable);
-          ensure();
+          // A complete combined page replaces the separate author search.
+          // Reserve exactly its two original slots, even if a third is free.
+          if (firstWork?.authored && !firstWork.full) {
+            candidates = firstWork.authored.filter(usable);
+            savedLookup = true;
+          } else {
+            ensure();
+            progress("Checking older issues and pull requests…");
+            remaining--;
+            candidates = (await api.authored(live[0])).filter(usable);
+            ensure();
+          }
         }
         const counts = new Map();
         for (const t of candidates) counts.set(t.owner, (counts.get(t.owner) ?? 0) + 1);
@@ -333,6 +344,22 @@ export function browserRoutes({ base, legends, api }) {
           if (edges.length) {
             profiles.push({a:best.owner,edges,groups:[]});
             result = calculate();
+          }
+          if (savedLookup && !reached(result)) {
+            ensure();
+            let extra;
+            if (!merge && best.merged && active.includes("Reviews")) {
+              extra = await api.participants(best,true);
+            } else {
+              const contact = collaborators(edges,best.owner).find(id =>
+                !profiles.some(p => p.a.toLowerCase() === id.toLowerCase()));
+              if (contact) extra = await api.comments(contact,"comments");
+            }
+            ensure();
+            if (extra?.length) {
+              profiles.push({a:best.owner,edges:extra,groups:[]});
+              result = calculate();
+            }
           }
         }
       } catch (err) {
