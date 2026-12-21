@@ -6,7 +6,14 @@
   "vars": { "GITHOP_VERIFY": "off", "GITHOP_STATS": "on" },
   "observability": { "enabled": false },
   "preview_urls": false,
-  "assets": { "directory": "./dist/site", "binding": "ASSETS" },
+  "assets": {
+    "directory": "./dist/site",
+    "binding": "ASSETS",
+    "not_found_handling": "404-page",
+    "run_worker_first": [
+      "/connectors", "/events", "/inquiries", "/project-hint", "/hop-status", "/hop-index"
+    ]
+  },
   "d1_databases": [
     {
       "binding": "DB",

@@ -29,6 +29,7 @@
   });
   document.addEventListener("DOMContentLoaded", () => {
     button = document.getElementById("theme");
+    if (!button) return;
     render();
     button.onclick = () => {
       preference = document.documentElement.dataset.theme === "dark" ? "light" : "dark";

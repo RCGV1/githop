@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {serveApi} from "./server/endpoints.mjs";
+import {serveApi,apiPaths} from "./server/endpoints.mjs";
 import {activeSponsor,activeSponsors} from "./public/sponsor.js";
 const site="https://example.org";
 test("public board coalesces 1000 concurrent reads, personal lookup stays separate",async()=>{
@@ -67,4 +67,15 @@ test("well formed events reach D1 once",async()=>{
     origin:site,"content-type":"application/json","content-length":String(body.length)}}),{DB});
   assert.equal(response.status,204);
   assert.deepEqual(writes,[["home"]]);
+});
+
+test("all API paths reach the Worker before the static 404 fallback",async()=>{
+  const {readFile}=await import("node:fs/promises");
+  const config=await readFile(new URL("./wrangler.jsonc",import.meta.url),"utf8");
+  const {assets}=JSON.parse(config.replace(/,\s*([}\]])/g,"$1"));
+  assert.equal(assets.not_found_handling,"404-page");
+  assert.deepEqual(assets.run_worker_first.sort(),[...apiPaths].sort());
+  const page=await readFile(new URL("./public/404.html",import.meta.url),"utf8");
+  assert.match(page,/href="\/"/);
+  assert.doesNotMatch(page,/metrics\.js|app\.js/);
 });
