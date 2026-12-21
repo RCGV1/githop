@@ -113,9 +113,24 @@ export function search(profiles, start, enabled) {
 
   // Complete a whole BFS layer before expanding any of its children.
   // Every edge adds one hop. Within that layer keep the cheapest prefix.
-  const root = { login: start, score: 0, hops: 0 };
+  const root = { login: start, score: 0, hubs: 0, hops: 0 };
   const best = new Map([[key(start), root]]);
   const expanded = new Set();
+  // Use local graph degree as a proxy for common intermediaries. Do not
+  // use visitor counts. Exact evidence scores always win before this tie-break.
+  const branches = new Map();
+  const alphabetical = (a,b) => a < b ? -1 : a > b ? 1 : 0;
+  const prefixOrder = (a,b) => a.score-b.score || a.hubs-b.hubs ||
+    alphabetical(key(a.parent.login),key(b.parent.login)) ||
+    modes.indexOf(a.edge.m)-modes.indexOf(b.edge.m);
+  function outgoingHubs(parent) {
+    if(parent===root)return 0;
+    if(parent.outgoing===undefined){
+      const degree=graph.get(key(parent.login))?.length ?? 0;
+      parent.outgoing=parent.hubs+Math.log2(1+degree);
+    }
+    return parent.outgoing;
+  }
   let layer = [key(start)];
   while (layer.length) {
     const next = [];
@@ -126,10 +141,30 @@ export function search(profiles, start, enabled) {
       const hops = parent.hops + 1;
       if (previous && previous.hops < hops) return;
       const score = parent.score + cost(edge);
-      if (previous && (previous.score < score ||
-          (previous.score === score && key(previous.parent.login) <= key(parent.login)))) return;
-      if (!previous) next.push(id);
-      best.set(id, { login: edge.to, score, hops, parent, edge });
+      const item={login:edge.to,score,hubs:outgoingHubs(parent),hops,parent,edge};
+      if(!previous){
+        next.push(id);
+        best.set(id,item);
+        return;
+      }
+      if(previous.parent===parent){
+        if(prefixOrder(item,previous)<0)best.set(id,item);
+        return;
+      }
+      // Retain three other shortest predecessors, not every possible path.
+      const choices=branches.get(id) ?? [];
+      const old=choices.findIndex(x=>x.parent===parent);
+      if(old>=0){
+        if(prefixOrder(choices[old],item)<=0)return;
+        choices.splice(old,1);
+      }
+      if(prefixOrder(item,previous)<0){
+        best.set(id,item);
+        choices.push(previous);
+      } else choices.push(item);
+      choices.sort(prefixOrder);
+      if(choices.length>3)choices.pop();
+      branches.set(id,choices);
     }
     for (const id of layer) {
       const parent = best.get(id);
@@ -138,17 +173,19 @@ export function search(profiles, start, enabled) {
       // depth before expanding a public organization exactly once.
       for (const group of memberships.get(id) || []) {
         if (expanded.has(group.list)) continue;
-        const prior = portals.get(group.list);
-        if (!prior || parent.score < prior.parent.score ||
-            (parent.score === prior.parent.score && id < prior.id))
-          portals.set(group.list, { id, parent, group });
+        const entries=portals.get(group.list) ?? [];
+        entries.push({id,parent,group});
+        entries.sort((a,b)=>a.parent.score-b.parent.score ||
+          outgoingHubs(a.parent)-outgoingHubs(b.parent) || alphabetical(a.id,b.id));
+        if(entries.length>4)entries.pop();
+        portals.set(group.list,entries);
       }
     }
-    for (const [list, { parent, group }] of portals) {
+    for (const [list, entries] of portals) {
       expanded.add(list);
-      const { m, t, url } = group;
-      for (const to of list.values())
-        visit(parent, { to, m, t, url, workCount: 0, examples: [] });
+      for(const {parent, group:{m,t,url}} of entries)
+        for (const to of list.values())
+          visit(parent, { to, m, t, url, workCount: 0, examples: [] });
     }
     layer = next;
   }
@@ -156,7 +193,10 @@ export function search(profiles, start, enabled) {
     if (excluded(start) || excluded(target)) return [];
     const baseline = best.get(key(target));
     if (!baseline) return [];
+    if(!baseline.parent)return [[]];
     const options = [baseline];
+    if(baseline.edge.workCount<2)
+      options.push(...(branches.get(key(target)) ?? []));
     if (baseline.hops > 1 || (baseline.hops === 1 && !baseline.edge.workCount)) {
       for (const { id, edge } of recurring.get(key(target)) ?? []) {
         const parent = best.get(id);
@@ -165,28 +205,54 @@ export function search(profiles, start, enabled) {
         let ancestor = parent;
         while (ancestor && ancestor !== baseline) ancestor = ancestor.parent;
         if (ancestor) continue;
-        options.push({ parent, edge, score: parent.score + cost(edge), hops: parent.hops + 1 });
+        options.push({ parent, edge, hubs:outgoingHubs(parent), score: parent.score + cost(edge), hops: parent.hops + 1 });
       }
     }
-    // Among recurring collaborators, prefer a specific bridge to a
-    // generic hub. Cap the adjustment well below the cost of one hop.
-    const rank = (item) => {
-      const degree = graph.get(key(item.parent.login))?.length ?? 0;
-      const hub = item.edge.workCount >= 2
-        ? Math.min(460, Math.round(110 * Math.log2(1 + degree / 5))) : 0;
-      return item.score - finishBonus(item.edge) + hub;
-    };
-    if (options.length > 1) options.sort((a,b) => a.hops - b.hops || rank(a) - rank(b) ||
-      (key(a.parent.login) < key(b.parent.login) ? -1 : 1));
-    // Keep the best path for each different last collaborator. Alternatives
-    // need repeated evidence and must stay close to the winning score.
-    return options.filter((item, i) => !i || (item.edge.workCount >= 2 &&
-      rank(item) - rank(options[0]) <= 1900)).slice(0, 4).map(item => {
-      const path = [];
-      for (; item.parent; item = item.parent)
-        path.push({ from: item.parent.login, ...item.edge });
-      return path.reverse();
-    });
+    const rank = item => item.score - finishBonus(item.edge);
+    const order=(a,b)=>a.hops-b.hops || rank(a)-rank(b) || a.hubs-b.hubs ||
+      alphabetical(key(a.parent.login),key(b.parent.login));
+    options.sort(order);
+    const winner=options[0];
+    const paths=[],seen=new Set();
+    function materialize(end, replace, alternative){
+      const path=[];
+      for(let item=end;item.parent;item=item.parent){
+        if(item===replace)item=alternative;
+        path.push({from:item.parent.login,...item.edge});
+      }
+      path.reverse();
+      const ids=path.map(e=>key(e.to));
+      if(ids.includes(key(start))||new Set(ids).size!==ids.length)return;
+      const signature=ids.join("/");
+      if(seen.has(signature))return;
+      seen.add(signature);
+      const score=rank(end)+(alternative ? alternative.score-replace.score : 0);
+      if(score-rank(winner)>1900)return;
+      const hubs=end.hubs+(alternative ? alternative.hubs-replace.hubs : 0);
+      paths.push({path,signature,score,hubs,people:ids.slice(0,-1)});
+    }
+    // One prefix substitution per candidate captures a fork that rejoins
+    // before the destination. Bound reconstruction even on dense graphs.
+    for(const end of options.slice(0,8)){
+      if(end!==winner && end.edge.workCount<2 && winner.edge.workCount>=2)continue;
+      materialize(end);
+      for(let step=end.parent;step.parent && end.hops-step.hops<=16;step=step.parent){
+        for(const alternative of branches.get(key(step.login)) ?? [])
+          materialize(end,step,alternative);
+      }
+    }
+    const chosen=[],used=new Set();
+    while(paths.length && chosen.length<4){
+      // Prefer a new branch over a near-duplicate at the same distance.
+      const overlap=x=>x.people.reduce((n,id)=>n+Number(used.has(id)),0);
+      if(chosen.length)paths.sort((a,b)=>a.path.length-b.path.length ||
+        overlap(a)-overlap(b) || a.score-b.score || a.hubs-b.hubs ||
+        alphabetical(a.signature,b.signature));
+      const pick=paths.shift();
+      chosen.push(pick.path);
+      for(const id of pick.people)used.add(id);
+    }
+    return chosen;
   }
   function find(target) {
     return routes(target)[0] ?? null;

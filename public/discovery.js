@@ -176,6 +176,33 @@ export function createDiscovery({
       id, b, "Social", "@" + b + " follows @" + id, b + "?tab=following"
     ]);
   }
+  // A path starts by going to a follower and ends by coming from
+  // someone the destination follows. Never reverse the evidence.
+  function boundary(id, atStart) {
+    check(id);
+    if (atStart) return queue("first/"+key(id), () => followers(id));
+    return queue("last/"+key(id), async () => {
+      const users=await get("users/"+id+"/following?per_page=100");
+      return users.map(account).filter(Boolean).map(other=>[
+        other,id,"Social","@"+id+" follows @"+other,id+"?tab=following"
+      ]);
+    });
+  }
+  async function cachedEndpoint(id) {
+    const entries = ["profile","updated","comments","code2","first","last"].map(k=>k+"/"+key(id));
+    const missing = entries.filter(k=>!memory.has(k));
+    const stored = cache?.getMany ? await cache.getMany(missing)
+      : await Promise.all(missing.map(k=>cache?.get(k)));
+    const edges=[], groups=[];
+    for (const k of entries) {
+      const item=memory.get(k) ?? stored[missing.indexOf(k)];
+      if (!item?.value || item.until<=now()) continue;
+      const v=item.value;
+      edges.push(...(Array.isArray(v)?v:v.edges??[]));
+      groups.push(...(v.groups??[]));
+    }
+    return {a:id,edges,groups};
+  }
   function social(id) {
     check(id);
     return queue("profile/" + key(id), async () => {
@@ -334,5 +361,5 @@ export function createDiscovery({
       return people.map(account).filter(Boolean);
     });
   }
-  return { social, recheckFollowers, comments, code, publicMembers, pickFollower, cachedFollowerWork };
+  return { boundary, cachedEndpoint, social, recheckFollowers, comments, code, publicMembers, pickFollower, cachedFollowerWork };
 }

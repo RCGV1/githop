@@ -44,7 +44,7 @@ Search runs in a browser Web Worker. Static assets, including the public graph, 
 
 ## Hosting
 
-Use your own D1 database, Worker name and rate limit namespaces. For production, copy wrangler.jsonc into an ignored deployment configuration and set your database ID. Leave verification disabled unless you have provisioned credentials and a request budget. Keep credentials in your hosting provider’s secret store. Review the privacy notice, analytics, support inbox and scheduled cleanup before deploying.
+Use your own D1 database, Worker name and rate limit namespaces. For production, copy wrangler.jsonc into an ignored deployment configuration and set your database ID. Leave verification disabled until you have set a request budget. Keep credentials in your hosting provider’s secret store. Review the privacy notice, analytics, support inbox and scheduled cleanup before deploying.
 
 ## Contributing
 
@@ -53,3 +53,9 @@ Include an offline test with changes to ranking, verification or counting. Avoid
 ## License
 
 Copyright 2026 Benjamin Faershtein. GitHop source code is distributed under the [GNU General Public License version 3 only](LICENSE) (SPDX identifier `GPL-3.0-only`). The bundled DM Sans font retains its [SIL Open Font License](public/OFL.txt). The code license does not cover third-party profile images, GitHub data or sponsor marks.
+
+### Production release
+
+The production host uses the same Worker and migrations as local development. Run `node production-config.mjs` with the production database identifier in `GITHOP_D1_ID` to generate the ignored Wrangler configuration for githop.app. It enables on-demand verification. Keep preview verification off. The cap is 500 server GitHub requests per UTC day per D1 database. A suggestion can cost one or two reads. GitHub may throttle earlier, especially without server-side OAuth. Browser discovery uses a separate allowance.
+
+Build with the reviewed snapshot, run the tests and push the exact source to GitHub before deploying. The deployment configuration uses the githop.app domain and production D1. Use `pnpm dlx wrangler@4.175.0 deploy --config wrangler.production.json --dry-run` to validate it before release. Check `/hop-status` and the public feed after release. To pause checks, set GITHOP_VERIFY to off and redeploy. Existing verified evidence remains available until expiry.

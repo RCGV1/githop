@@ -307,3 +307,28 @@ test("Lazy org expansion matches explicit links across 100 mixed graphs and inpu
     }
   }
 });
+
+test("equal strength prefers a less connected intermediary anywhere in the route",()=>{
+  const edges=[review("a","busy",1),review("a","quiet",2),review("busy","middle",3),
+    review("quiet","middle",4),review("middle","goal",5)];
+  for(let i=0;i<35;i++)edges.push(review("busy","other"+i,6+i));
+  const paths=run(edges).routes("goal");
+  assert.deepEqual(paths.map(p=>p.map(e=>e.to)),[["quiet","middle","goal"],["busy","middle","goal"]]);
+  assert.deepEqual(run(edges.slice().reverse()).routes("goal").map(p=>p.map(e=>e.to)),paths.map(p=>p.map(e=>e.to)));
+  edges.push(review("a","busy",100));
+  assert.equal(run(edges)("goal")[0].to,"busy");
+});
+
+test("compare paths can split inside a route and rejoin before the final contact",()=>{
+  const edges=[review("a","start",1),review("end","goal",2),review("end","goal",3)];
+  for(let i=0;i<8;i++)edges.push(review("start","branch"+i,10+i),review("branch"+i,"end",20+i));
+  const paths=run(edges).routes("goal");
+  assert.equal(paths.length,4);
+  assert.equal(new Set(paths.map(p=>p[1].to)).size,4);
+  for(const path of paths)assert.deepEqual([path.length,path[0].to,path.at(-1).from],[4,"start","end"]);
+});
+
+test("identical people connected by multiple modes do not create duplicate choices",()=>{
+  const edges=[["a","bo","Social"],review("a","bo",1),review("bo","goal",2)];
+  assert.equal(run(edges).routes("goal").length,1);
+});

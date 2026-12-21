@@ -499,3 +499,41 @@ test("A new follow resolves a repeat miss with one read and no background refres
   assert.equal((await run()).paths.legend.length,1);
   assert.equal(calls.length,3);
 });
+
+const thinBase=[{a:"alice",offline:"archive",groups:[],edges:[
+  ["alice","bo","Issues"],["bo","cy","PRs"],["cy","dee","Issues"]
+]}];
+test("an archived detour checks followers at the start and following at the destination",async()=>{
+  for(const [a,b,endpoint] of [["alice","dee","followers"],["dee","alice","following"]]){
+    const calls=[];
+    const api=createDiscovery({request:async url=>{calls.push(url);return json([human("dee")])}});
+    const run=browserRoutes({base:thinBase,legends:[["dee"]],api});
+    const result=await run({a,b,enabled:modes});
+    assert.deepEqual(result.paths[b].map(e=>e.to),[b]);
+    assert.equal(calls.length,1);
+    assert.ok(calls[0].includes("/alice/"+endpoint+"?"));
+  }
+});
+test("archived detour can be shortened by discussions, or retained during throttling",async()=>{
+  for(const limited of [false,true]){
+    let n=0;
+    const api=createDiscovery({request:async url=>{
+      n++;
+      if(limited)return new Response(null,{status:429});
+      return json(url.includes("search/issues")?{items:[issue("cy")]}:[]);
+    }});
+    const run=browserRoutes({base:thinBase,legends:[["dee"]],api});
+    const result=await run({a:"alice",b:"dee",enabled:modes});
+    assert.equal(result.paths.dee.length,limited?3:2);
+    assert.equal(n,limited?1:2);
+  }
+});
+test("a warm endpoint can shorten a shared chain without a network request",async()=>{
+  const cache=new Map([["updated/alice",{until:Date.now()+10000,value:[["alice","dee","PRs"]]}]]);
+  let n=0;
+  const api=createDiscovery({cache,request:async()=>{n++;throw Error()}});
+  const run=browserRoutes({base:thinBase,legends:[["dee"]],api});
+  const result=await run({a:"alice",b:"dee",enabled:modes});
+  assert.equal(result.paths.dee.length,1);
+  assert.equal(n,0);
+});

@@ -29,7 +29,7 @@ A build-time snapshot supplies featured accounts and indexed collaborators. It i
 
 The shared work index starts with a curated snapshot. A manual import samples up to 100 public discussions per approved contributor in a designated organization. GitHop checks the contributor’s numeric account ID and public search results. It keeps the thread author, commenter, GitHub IDs and thread URL. A search match is evidence of participation, without an independent check of each comment. A SHA-256 digest identifies the published graph update. The digest cannot establish who worked together.
 
-The browser downloads the same small index for everyone. When both accounts have shared coverage or are featured, the browser first tries to join the links already on hand. If one verified sample links Alex to Bo and a second links Bo to Cy, the graph can answer Alex to Cy without anyone previously searching for that pair. On a hit, it skips live discovery. That shortcut can miss newer, shorter connections. A missing update falls back to the packaged sample. Reading the index never triggers a GitHub crawl. Evidence can come from a public discussion, merge, follow list or organization roster. A browser can join a newly discovered follower to this evidence even on its first search. The index contains no submitted routes or leaderboard counts.
+The browser downloads the same small index for everyone. When both accounts have shared coverage or are featured, the browser first tries to join the links already on hand. If one verified sample links Alex to Bo and a second links Bo to Cy, the graph can answer Alex to Cy without anyone previously searching for that pair. For a multi-hop match the browser also checks unexpired local evidence for the endpoints. When the best route still takes at least three hops and an endpoint has only one known direct neighbor in the archived edge sample, it can inspect one follow page and one discussion page for that endpoint. At the start it checks followers. At the destination it checks who the destination follows. It stops after finding a direct link and keeps the existing route if the service is unavailable. The result is shortest within the evidence sampled, and other public activity can still be missing. A missing update falls back to the packaged sample. Reading the index never triggers a GitHub crawl. Evidence can come from a public discussion, merge, follow list or organization roster. A browser can join a newly discovered follower to this evidence even on its first search. The index contains no submitted routes or leaderboard counts.
 
 ## Offline discussion coverage
 
@@ -93,7 +93,7 @@ A follow costs 2,150 points and an organization costs 2,450. Repetition makes a 
 
 ## Breadth-first search
 
-The search starts with the source at distance zero. Each round processes one complete distance layer. For each newly reached account it keeps one parent pointer, the incoming edge and the cumulative score. A cheaper candidate at the same depth can replace the parent before the account is expanded. Exact score ties prefer the alphabetically earlier lowercase parent handle.
+The search starts with the source at distance zero. Each round processes one complete distance layer. For each newly reached account it keeps the best parent, the incoming edge and cumulative score, plus up to three other equal-depth parents for comparison. A cheaper candidate at the same depth can replace the parent before the account is expanded. Exact score ties prefer the alphabetically earlier lowercase parent handle.
 
 ```text
 frontier = [source]
@@ -103,7 +103,7 @@ while frontier has accounts
         relax its outgoing edges
         nominate it for each unexpanded organization
     for each nominated organization
-        take its cheapest parent in this layer
+        take up to four cheapest parents in this layer
         relax one hop to each member
         mark the organization expanded
     frontier = next layer
@@ -113,24 +113,25 @@ To relax an edge, discard a longer candidate. On first discovery, enqueue the ac
 
 Every shortest path of length d + 1 ends with an edge from depth d. Once all parents at depth d have been considered, a later layer cannot improve the hop count. Using the cheapest prefix for each parent also minimizes additive cost at the shortest distance. This guarantee applies to the graph loaded for that search.
 
-An organization with k members could generate k × (k − 1) directed links. GitHop stores a membership list instead. Every exit costs the same, so the cheapest member in the earliest reachable layer gives the best possible entry. Expanding the list once is sufficient. Expanding immediately from the first member encountered would risk missing a cheaper parent in that layer.
+An organization with k members could generate k × (k − 1) directed links. GitHop stores a membership list instead. Every exit costs the same, so the cheapest member in the earliest reachable layer gives the best possible entry. The winning prefix needs just one entry. For alternatives, at most four parents expand the list in that same layer. Expanding immediately from the first member encountered would risk missing a cheaper parent in that layer.
 
 ## The last hop and alternatives
 
 A final pass considers repeated collaborators of the destination. It keeps the baseline path and can try other last hops supported by at least two distinct work items. It skips this step for a self-search or direct work link. It rejects prefixes that already pass through the destination and routes more than two hops longer than the baseline.
 
-Each candidate uses its parent’s best stored prefix. The last hop can earn a bonus for repeated work. A small penalty reduces the tendency to route every search through the same high-degree account. The degree here counts explicit outgoing edges at the last intermediary, excluding lazily expanded membership lists.
+GitHop ranks the primary route by hop count first, then by total evidence cost minus the final collaboration bonus. Only exact score ties use the sum of log₂(1 + outgoing degree) over the intermediaries, favoring less connected intermediaries. Degree counts explicit outgoing links in the enabled graph and excludes implicit organization links. It does not depend on leaderboard reports. Lowercase usernames settle remaining ties.
 
 ```text
 repeat = min(1500, round(900 × log2(n)))
 code   = 650 if at least 3 qualifying items, else 0
-hub    = min(460, round(110 × log2(1 + degree / 5)))
-rank   = total edge cost − repeat − code + hub
+rank   = total edge cost − repeat − code
 ```
 
-These adjustments apply only to repeated work. Reviews or merges, coauthorship, issue fixes and same-line edits qualify for the code bonus. GitHop sorts by hops first, then rank, then the last intermediary’s lowercase username.
+These bonuses apply to repeated work. Reviews or merges, coauthorship, issue fixes and same-line edits qualify for the code bonus.
 
-Compare Paths shows up to four routes including the winner. Alternatives must have a repeated final connection and score within 1,900 points of the winner or better. GitHop keeps one prefix per account and looks for different final intermediaries. It does not enumerate every possible route. A shared link can explicitly select an alternative.
+Compare Paths shows up to four different chains. The search examines up to eight ranked finishes. For each it also tries changing one preceding branch within 16 steps of the destination. That can reveal routes that split and rejoin before the last hop. Chains containing repeated accounts are discarded. Multiple kinds of evidence for the same people count as one route. Alternatives must score within 1,900 points of the winner or better. A recurring winner requires recurring finishes in the alternatives. After the winner, the search prefers fewer hops, then less overlap with already displayed intermediaries, then stronger evidence. It does not enumerate every possible path.
+
+A selected alternate is identified by its intermediate handles in the URL fragment. The browser selects it only if it matches a newly computed candidate. Old links with a single final intermediary still work.
 
 ## Performance and limits
 

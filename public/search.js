@@ -21,7 +21,7 @@ export async function lookup(a, b, serial, progress) {
     const { legends } = await list;
     if (legends.some(([id]) => id.toLowerCase() === a.toLowerCase())) {
       const response = await fetch(
-        "/featured/" + a.toLowerCase() + ".json?linus=5",
+        "/featured/" + a.toLowerCase() + ".json?linus=6",
       );
       if (response.ok) return response.json();
     }

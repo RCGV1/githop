@@ -393,3 +393,13 @@ test("The CLA service is excluded from existing discussion samples and future pu
  assert.equal(row.items,1);assert.equal(row.gain,5);
  assert.deepEqual(verifiedThread(prPath,{...pull,merged:false},[reply(person(45,"CLAassistant"))]),[]);
 });
+
+test("an outdated worker clock cannot reopen yesterday's verification allowance",async()=>{
+ const db=store(),day=Date.UTC(2028,2,2);
+ db.sql.prepare("INSERT INTO org_budget(slot,day,used,next) VALUES(1,?,500,0)").run(day/86400000);
+ enqueue(db,"members/team");
+ let calls=0;
+ await drainOne(db,day-60000,()=>{calls++;return Response.json([])});
+ assert.equal(calls,0);
+ assert.equal((await growthStatus(db,day)).requestsToday,500);
+});

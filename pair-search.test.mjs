@@ -23,5 +23,15 @@ test("only the Linus destination uses the featured shortcut", async (t) => {
   assert.deepEqual((await lookup("dhh", "gaearon", 1)).paths, { gaearon: [] });
   assert.deepEqual(requests, []);
   assert.deepEqual((await lookup("dhh", "Torvalds", 2)).paths, { torvalds: [] });
-  assert.deepEqual(requests, ["/legends", "/featured/dhh.json?linus=5"]);
+  assert.deepEqual(requests, ["/legends", "/featured/dhh.json?linus=6"]);
+});
+
+import {comparison,routeKey,selectedPath} from "./public/compare.js";
+test("same finish has distinct comparison labels and bookmarkable routes",()=>{
+  const route=via=>[{from:"a",to:via},{from:via,to:"Sam"},{from:"Sam",to:"Lin"}];
+  const paths=[route("Bo"),route("Cy")];
+  assert.deepEqual(comparison(paths).map(c=>c.focus),["Bo","Cy"]);
+  assert.equal(selectedPath(paths,"","#route="+routeKey(paths[1])),paths[1]);
+  assert.equal(selectedPath(paths,"sam",""),paths[0]);
+  assert.equal(selectedPath(paths,"","#route=unknown.sam"),undefined);
 });

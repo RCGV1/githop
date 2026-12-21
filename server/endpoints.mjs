@@ -50,7 +50,7 @@ export async function serveApi(req,env,ctx,reach){
     if(search)return empty(400);
     if(path==="/hop-index")return json(await sharedRead("feed",60000,()=>hopFeed(env.DB)),300);
     if(path==="/hop-status")return json(await sharedRead("status",30000,async()=>JSON.stringify({
-      mode:"on-demand",snapshot:await latestHop(env.DB),growth:await growthStatus(env.DB)
+      mode:env.GITHOP_VERIFY==="on"?"on-demand":"paused",snapshot:await latestHop(env.DB),growth:await growthStatus(env.DB)
     })),30);
     return empty(405);
   }
@@ -66,7 +66,7 @@ export async function serveApi(req,env,ctx,reach){
   // Best-effort protection per warm worker, separate from the atomic GitHub cap.
   const ceiling={"/inquiries":30,"/events":6000,"/connectors":6000,"/project-hint":600}[path];
   if(busy(path,ceiling))return limited();
-  if(path==="/project-hint" && env.GITHOP_VERIFY==="off")return empty(204);
+  if(path==="/project-hint" && env.GITHOP_VERIFY!=="on")return empty(204);
   // Bound actual bytes even on transports that do not enforce Content-Length.
   const reader=req.body.getReader(), bytes=new Uint8Array(length);
   let used=0;

@@ -7,6 +7,15 @@ export function browserRoutes({ base, legends, api }) {
   const indexed = new Map();
   const workPairs = new Set(), knownFollows = new Set(), rosters = new Set();
   const indexedOrgs = new Set();
+  // Track up to two distinct neighbors. Repeated comments with one
+  // collaborator still leave only one way in or out of this account.
+  const archive = new Set(), neighbor = new Map();
+  function note(a,b){
+    const k=a.toLowerCase(), other=b.toLowerCase();
+    if(k===other)return;
+    if(!neighbor.has(k))neighbor.set(k,other);
+    else if(neighbor.get(k)!==other)neighbor.set(k,null);
+  }
   const fromKey = (a,b) => a.toLowerCase()+"/"+b.toLowerCase();
   function pairKey(a,b) {
     const left=a.toLowerCase(), right=b.toLowerCase();
@@ -22,6 +31,8 @@ export function browserRoutes({ base, legends, api }) {
       if (p.learned) rosters.add(org.toLowerCase());
     }
     for (const [a, b, mode] of p.edges) {
+      note(a,b); note(b,a);
+      if(p.offline){archive.add(a.toLowerCase());archive.add(b.toLowerCase())}
       if (mode === "Social") knownFollows.add(fromKey(a,b));
       if (mode !== "Social" && mode !== "Orgs") workPairs.add(pairKey(a,b));
       if (p.learned || p.offline) {
@@ -105,8 +116,43 @@ export function browserRoutes({ base, legends, api }) {
     // normal discovery for a miss or an endpoint outside the shared sample.
     const coveredPair = b && (isLegend || covered.has(b.toLowerCase())) &&
       (covered.has(source) || featured.has(source));
-    const precomputed = coveredPair ? calculate() : null;
+    let precomputed = coveredPair ? calculate() : null;
     const hit = precomputed && reached(precomputed);
+    if(hit && precomputed.paths[b].length>1 && live.length){
+      if(api.cachedEndpoint){
+        for(const id of live){
+          const local=await api.cachedEndpoint(id);
+          ensure();
+          if(local.edges.length || local.groups.length)profiles.push(local);
+        }
+        if(profiles.length)precomputed=calculate();
+      }
+      // One thin endpoint at most. A cold check reads one correctly
+      // directed social page and one discussion page, with no fan-out.
+      const thin=live.find(id=>archive.has(id.toLowerCase()) && neighbor.get(id.toLowerCase()));
+      if(thin && precomputed.paths[b].length>=3 && api.boundary){
+        const atStart=thin.toLowerCase()===source;
+        const profile={a:thin,edges:[],groups:[]};
+        profiles.push(profile);
+        try {
+          ensure();
+          progress("Checking for a shorter path through @"+thin+"…");
+          if(active.includes("Social")){
+            profile.edges.push(...await api.boundary(thin,atStart));
+            ensure();
+            if(profile.edges.length)precomputed=calculate();
+          }
+          if(needsComments && precomputed.paths[b].length>1){
+            profile.edges.push(...await api.comments(thin));
+            ensure();
+            precomputed=calculate();
+          }
+        } catch(err) {
+          if(err.code==="cancel")throw err;
+          problem=err;
+        }
+      }
+    }
     for (const id of hit ? [] : live) {
       ensure();
       progress("Checking public activity for @" + id + "…");
@@ -291,7 +337,7 @@ export function browserRoutes({ base, legends, api }) {
       if (!problem && startProfile?.orgHints?.length)
         result.orgHints = startProfile.orgHints.filter(org =>
           org !== source && org !== b.toLowerCase());
-      if (!problem && profiles.length) {
+      if (!problem && live.length) {
         const target = b.toLowerCase(), threads = new Map();
         function consider(left, right, mode, path, onRoute) {
           if (!["PRs","Issues","Reviews"].includes(mode) ||

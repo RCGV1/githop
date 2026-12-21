@@ -1,3 +1,4 @@
+import { comparison, routeKey, selectedPath } from "./compare.js";
 import { countPath, suggestProject } from "./board.js";
 import { awards, showCollection } from "./awards.js";
 import { paintCard } from "./cards.js";
@@ -232,7 +233,7 @@ function invite(me) {
     image(me) + '<span></span><b>?</b></div><p>' + esc(text) +
     '</p><p>Send this link so a friend can enter their username and trace a path to you.</p><div class="row actions">' +
     (navigator.share ? '<button class="primary" id="sendInvite">Share invite</button>' : '') +
-    '<button id="copyInvite">Copy invite link</button></div><p class="fine">Friends need access to GitHop to open the link.</p>');
+    '<button id="copyInvite">Copy invite link</button></div>');
   $("copyInvite").onclick = () => copy($("copyInvite"), url);
   if ($("sendInvite")) $("sendInvite").onclick = () =>
     navigator.share({text, url}).catch((e) => {
@@ -271,8 +272,7 @@ async function run(value, guess = null, via = "", legend = null) {
     target = Object.keys(result.paths).find((id) => id.toLowerCase() === b.toLowerCase()) ?? b;
     $("b").value = target;
     const paths = [result.paths[target], ...(result.alternatives ?? [])];
-    const chosen = via && valid(via) && paths.find(path =>
-      path?.at(-1)?.from.toLowerCase() === via.toLowerCase());
+    const chosen = openedResult && selectedPath(paths,via,location.hash);
     const selected = chosen || paths[0];
     $("results").inert = false;
     show(selected, guess, !!legend);
@@ -497,16 +497,18 @@ function reveal(container) {
 }
 
 function comparePaths(paths, selected) {
-  const rows = paths.map((path, i) => {
-    const edge = path.at(-1);
-    const proof = edge.counts ? workSummary(edge) : modeLabel(edge.m);
+  const rows = comparison(paths).map(({focus,chain}, i) => {
+    const title = focus ? "Via @"+focus : "Direct connection";
+    const details = chain.length>1
+      ? chain.map(id=>id===focus ? "<em>"+esc(id)+"</em>" : esc(id)).join(" → ")
+      : modeLabel(paths[i].at(-1).m);
     return '<button class="pathChoice" data-choice="' + i + '" aria-pressed="' +
-      (i === selected) + '">' + image(edge.from) +
-      '<span><strong>@' + esc(edge.from) + '</strong><small>' + esc(proof) +
-      '</small></span><b>' + hops(path.length) + '</b></button>';
+      (i === selected) + '">' + image(focus||target) +
+      '<span><strong>' + esc(title) + '</strong><small>' + details +
+      '</small></span><b>' + hops(paths[i].length) + '</b></button>';
   });
-  dialog('<div class="compare"><h2>Compare paths</h2><p>Who connects you to ' +
-    esc(display(target)) + ' on the last hop?</p>' + rows.join("") + '</div>');
+  dialog('<div class="compare"><h2>Compare paths</h2><p>@' +
+    esc(data.a) + ' → @' + esc(target) + '</p>' + rows.join("") + '</div>');
   $("content").querySelectorAll(".pathChoice").forEach(button => {
     button.onclick = () => {
       $("modal").close();
@@ -523,8 +525,8 @@ function show(path, guess, switching = false) {
   const paths = [data.paths[target], ...(data.alternatives ?? [])];
   const index = paths.indexOf(path);
   const url = new URLSearchParams({ a: data.a, b: target });
-  if (index > 0) url.set("via", path.at(-1).from);
-  history.replaceState(null, "", "/?" + url);
+  const fragment = index > 0 ? "#route=" + routeKey(path) : "";
+  history.replaceState(null, "", "/?" + url + fragment);
   refreshLegends();
   if (!path) {
     showForm();

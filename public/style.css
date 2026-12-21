@@ -928,6 +928,8 @@ dialog:has(.shareSheet) {
   font: 650 15px var(--mono);
   overflow-wrap: anywhere;
 }
+.compare p, .pathChoice small { overflow-wrap:anywhere; }
+.pathChoice small em { font-style:normal; color:var(--ink); font-weight:650; }
 .pathChoice small {
   display: block;
   margin-top: 4px;

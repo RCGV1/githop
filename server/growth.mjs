@@ -231,7 +231,7 @@ export async function drainOne(db,now=Date.now(),request=fetch,reach=()=>({})){
   const claim=await db.prepare(`INSERT INTO org_budget(slot,day,used,next,outcome) VALUES(1,?,?,?,'checking')
     ON CONFLICT(slot) DO UPDATE SET day=excluded.day,next=excluded.next,outcome=excluded.outcome,
     used=CASE WHEN org_budget.day=excluded.day THEN org_budget.used+excluded.used ELSE excluded.used END
-    WHERE org_budget.next<=? AND (org_budget.day<excluded.day OR org_budget.used+excluded.used<=${dailyCalls}) RETURNING used`)
+    WHERE org_budget.next<=? AND org_budget.day<=excluded.day AND (org_budget.day<excluded.day OR org_budget.used+excluded.used<=${dailyCalls}) RETURNING used`)
     .bind(day,reserved,next,now).first();
   if(!claim)return;
   let calls=0, phase="database", until=next, outcome;
