@@ -7,6 +7,7 @@ import {browserRoutes} from './public/routes.js';
 import {modes} from './public/graph.js';
 function store(){
  const sql=new DatabaseSync(":memory:");
+ sql.exec(readFileSync("server/drizzle/0000_brief_tag.sql","utf8"));
  sql.exec(readFileSync("server/drizzle/0002_sour_typhoid_mary.sql","utf8"));
  sql.exec(readFileSync("server/drizzle/0003_verification_status.sql","utf8"));
  sql.exec(readFileSync("server/drizzle/0001_powerful_brother_voodoo.sql","utf8"));
@@ -402,4 +403,78 @@ test("an outdated worker clock cannot reopen yesterday's verification allowance"
  await drainOne(db,day-60000,()=>{calls++;return Response.json([])});
  assert.equal(calls,0);
  assert.equal((await growthStatus(db,day)).requestsToday,500);
+});
+
+import {chooseJob,targets,growthMetrics} from "./server/growth.mjs";
+test("Mixed demand splits actual reads 250/150/75/25 and never borrows for rechecks",()=>{
+  const day=10, index={"user/anchor":[1,1,1],"members/known":[2,2,1]};
+  const rows=[{org:"members/known"},{org:"following/anchor"},{org:"unknown"},{org:"expired",refresh:true}]
+    .map(row=>({...row,expires:day+7}));
+  const used={bridge:0,expand:0,explore:0,recheck:0};
+  for(let left=500;left;){
+    const {lane}=chooseJob(rows,index,used,day,left);
+    const cost=lane==="expand"?2:1;
+    used[lane]+=cost;
+    left-=cost;
+  }
+  assert.deepEqual(used,targets);
+  assert.equal(chooseJob([rows[3]],index,used,day,5),undefined);
+  assert.equal(chooseJob([rows[2]],index,used,day,1).lane,"explore");
+});
+test("A verified merge unlocks another account and queues only one directed expansion",async()=>{
+  const db=store(), day=Date.UTC(2027,2,4);
+  const index={"user/maintainer":[1,1,1],"repo/team/project":[1,1,1]};
+  enqueue(db,prPath);
+  const seen=[];
+  const request=url=>{
+    seen.push(url);
+    if(url.includes("/pulls/"))return Response.json({...pull,comments:0});
+    if(url.includes("/following?"))return Response.json([person(51,"newcomer")]);
+    return Response.json(pull.user);
+  };
+  await Promise.all(Array.from({length:40},()=>drainOne(db,day,request,()=>index)));
+  assert.equal(seen.length,1);
+  assert.equal(db.sql.prepare("SELECT org FROM org_samples WHERE state='pending'").get().org,"following/owner");
+  await drainOne(db,day+60000,request,()=>index);
+  assert.match(seen.at(-1),/users\/owner\/following/);
+  assert.deepEqual(await growthMetrics(db,day),{requests:{bridge:1,expand:2},targets,connected:2,connectedPerRequest:0.667});
+  assert.equal((await growthStatus(db,day)).pending,0);
+  await drainOne(db,day+120000,request,()=>index);
+  assert.equal(seen.length,3);
+  const base=await learnedProfiles(db,day);
+  base.push({a:"maintainer",edges:[["maintainer","torvalds","Issues","work","example/code/issues/1"]],groups:[]});
+  const run=browserRoutes({base,legends:[["torvalds"]],api:{}});
+  const result=await run({a:"newcomer",b:"torvalds",enabled:modes});
+  assert.equal(result.precomputed,true);
+  assert.deepEqual(result.paths.torvalds.map(e=>e.to),["owner","maintainer","torvalds"]);
+});
+test("A paused recheck keeps the original evidence and costs a read, idle days never refresh",async()=>{
+  const db=store(), day=Date.UTC(2027,2,4), d=day/86400000;
+  db.sql.prepare("INSERT INTO org_samples(org,state,expires,payload,items,gain) VALUES(?,'verified',?,?,1,30)")
+    .run(prPath,d+1,JSON.stringify(verifiedThread(prPath,pull,[])));
+  let calls=0;
+  const request=()=>{calls++;return new Response(null,{status:429})};
+  const reach=()=>({"repo/team/project":[100,100,1]});
+  await drainOne(db,day,request,reach);
+  assert.equal(calls,0);
+  enqueue(db,"unknown");
+  await drainOne(db,day,request,reach);
+  assert.equal((await growthMetrics(db,day)).requests.recheck,1);
+  assert.equal((await learnedProfiles(db,day)).length,1);
+  assert.equal((await growthStatus(db,day)).pending,1);
+});
+test("A failed route can nominate an intermediate discussion without sending endpoints",async()=>{
+  const api={social:async()=>({groups:[],edges:[]}),comments:async id=>id==="start"?
+    [["other","start","Issues","","start/code/issues/1"]]:
+    [["writer","other","Issues","","unrelated/code/issues/2"]]};
+  const run=browserRoutes({base:[],legends:[["target"]],api});
+  const result=await run({a:"start",b:"target",enabled:["Issues"]});
+  assert.equal(result.paths.target,null);
+  assert.deepEqual(result.resourceHints,["unrelated/code/issues/2"]);
+});
+test("Growth counters cannot be forged through the public event allowlist",async()=>{
+  const {intake}=await import("./server/intake.mjs");
+  for(const event of ["growth:connected","growth:expand","growth:recheck"]){
+    assert.equal(await intake("/events",JSON.stringify({event}),()=>assert.fail()),400);
+  }
 });

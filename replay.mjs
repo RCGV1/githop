@@ -1,11 +1,22 @@
 // Offline benchmark. Read a public GH Archive hour on stdin and print aggregates only.
 import fs from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { createInterface } from "node:readline";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { createDiscovery, validLogin } from "./public/discovery.js";
 import { browserRoutes } from "./public/routes.js";
 import { modes } from "./public/graph.js";
+
+const full = process.env.REPLAY_FULL === "1";
+const limit = Number(process.env.REPLAY_LIMIT ?? (full ? 2000 : 100));
+assert.ok(Number.isSafeInteger(limit) && limit > 0, "REPLAY_LIMIT must be a positive integer");
+// Only import a trusted local checkout explicitly supplied by the operator.
+const control = process.env.REPLAY_CONTROL;
+const loadControl = file => import(pathToFileURL(join(control,file)));
+const discovery = control ? (await loadControl("discovery.js")).createDiscovery : createDiscovery;
+const routes = control ? (await loadControl("routes.js")).browserRoutes : browserRoutes;
 
 const { profiles, legends } = JSON.parse(fs.readFileSync("dist/site/graph.json"));
 const base = profiles.filter(p => !p.offline && !p.sharedHop);
@@ -40,6 +51,7 @@ function include(profiles) {
   }
 }
 include(base);
+const indexedIncoming = new Map([...incoming].map(([id,set]) => [id,new Set(set)]));
 const archivePairs = new Set();
 const threads = new Map(), work = new Map();
 const skip = new Set((process.env.SKIP_OWNERS ?? "").toLowerCase().split(","));
@@ -50,13 +62,20 @@ for await (const line of createInterface({input: process.stdin})) {
   let event;
   try { event = JSON.parse(line); } catch { malformed++; continue; }
   const {type, payload:p, repo, public:visible} = event;
-  if (!visible || !repo?.name || skip.has(lower(repo.name.split("/")[0]))) continue;
+  if (!visible || !p || !repo?.name || skip.has(lower(repo.name.split("/")[0]))) continue;
   const comment = type === "IssueCommentEvent" && p.action === "created";
   const item = comment ? p.issue : p.pull_request;
   if (!comment && !(type === "PullRequestEvent" && p.action === "closed" && item?.merged)) continue;
-  const writer = comment ? p.comment.user : item.merged_by;
+  const writer = comment ? p.comment?.user : item.merged_by;
   if (!human(item?.user) || !human(writer) || item.user.login === writer.login) continue;
   const owner = item.user.login, url = item.html_url;
+  if (full) {
+    const kind = !comment || item.pull_request ? "pull" : "issues";
+    if (writer.id === item.user.id || writer.id !== event.actor?.id ||
+        writer.login !== event.actor?.login ||
+        url !== `https://github.com/${repo.name}/${kind}/${item.number}` ||
+        (comment && p.comment.html_url !== url+"#issuecomment-"+p.comment.id)) continue;
+  }
   const t = threads.get(url) ?? {owner,url,count:0,replies:[]};
   if (t.owner !== owner) continue;
   t.count = Math.max(t.count,item.comments ?? 0);
@@ -93,15 +112,50 @@ function reverseBFS() {
 }
 const {distance,next} = reverseBFS();
 
+// Count evidence gaps on the cheapest path, even when a longer route
+// needs fewer new links. Indexed edges and shared groups cost zero.
+function gapsToTarget() {
+  const cost = new Map([["torvalds",0]]), queue = ["torvalds"];
+  const groupCost = new Map();
+  for (const id of queue) {
+    const here = cost.get(id);
+    function relax(parent, n) {
+      if ((cost.get(parent) ?? Infinity) <= n) return;
+      cost.set(parent,n);
+      queue.push(parent);
+    }
+    for (const parent of incoming.get(id) ?? [])
+      relax(parent,here + (indexedIncoming.get(id)?.has(parent) ? 0 : 1));
+    for (const group of memberships.get(id) ?? []) {
+      if ((groupCost.get(group) ?? Infinity) <= here) continue;
+      groupCost.set(group,here);
+      for (const parent of groups.get(group)) relax(parent,here);
+    }
+  }
+  return cost;
+}
+const gaps = gapsToTarget(), byGaps = {};
+
 const user = login => ({login,type:"User"});
 function summary(t) {
-  return {user:user(t.owner),html_url:t.url,comments:t.count,
+  return {user:user(t.owner),html_url:t.url,comments:full ? Math.max(t.count,t.replies.length) : t.count,
     pull_request:t.merger ? {merged_at:"archived"} : undefined};
 }
-// Replay only discussion and merge records in this hour. No invented followers,
-// organization memberships, recent events, or cached results from other users.
+// Only full replays expose recorded merges through the events endpoint.
+const mergedBy = new Map();
+if (full) {
+  for (const t of threads.values()) if (t.merger) add(mergedBy,t.merger,t);
+}
 function replay(url) {
   const {pathname,searchParams} = new URL(url);
+  if (full && pathname.endsWith("/events/public")) {
+    const id = pathname.split("/")[2];
+    return Response.json([...(mergedBy.get(id) ?? [])].slice(0,100).map(t => ({
+      type:"PullRequestEvent", public:true, actor:user(id),
+      repo:{name:t.url.split("/").slice(3,5).join("/")},
+      payload:{action:"closed",number:Number(t.url.split("/").at(-1))}
+    })));
+  }
   if (pathname.startsWith("/users/")) return Response.json([]);
   if (pathname === "/search/issues") {
     const [,mode,id] = /^(author|commenter):([\w-]+)/.exec(searchParams.get("q"));
@@ -125,14 +179,14 @@ function replay(url) {
 }
 async function measure(a, baseline, graph = base, reference = distance) {
   let calls = 0;
-  const api = createDiscovery({request:url => { calls++; return replay(url); }});
-  if (baseline) {
+  const api = (baseline ? discovery : createDiscovery)({request:url => { calls++; return replay(url); }});
+  if (baseline && !control) {
     const sample = api.commentSample;
     api.commentSample = (id,sort) => sample(id,sort,false);
   }
-  const run = browserRoutes({base:graph,legends,api});
+  const run = (baseline ? routes : browserRoutes)({base:graph,legends,api});
   const result = await run({a,b:"torvalds",enabled:modes});
-  assert.ok(!result.partial && calls <= 7);
+  assert.ok(!result.partial && calls <= (full ? 8 : 7));
   const path = result.paths.torvalds ?? [];
   for (const step of path) {
     const from = lower(step.from), to = lower(step.to);
@@ -145,9 +199,9 @@ async function measure(a, baseline, graph = base, reference = distance) {
 const hash = name => createHash("sha256").update(name).digest("hex");
 const excluded = new Set(process.env.EXCLUDE_SAMPLE
   ? fs.readFileSync(process.env.EXCLUDE_SAMPLE,"utf8").split("\n") : []);
-const eligible = [...work].filter(([name,items]) => items.size <= 2 && !known.has(lower(name)) && !excluded.has(hash(lower(name))));
+const eligible = [...work].filter(([name,items]) => (full || items.size <= 2) && !known.has(lower(name)) && !excluded.has(hash(lower(name))));
 const reachable = eligible.map(([name]) => name).filter(name => distance.has(lower(name)));
-const sample = reachable.sort((a,b) => hash(a).localeCompare(hash(b))).slice(0,100);
+const sample = reachable.sort((a,b) => hash(a).localeCompare(hash(b))).slice(0,limit);
 assert.ok(sample.length,"No reachable accounts in archive");
 if (process.env.SAMPLE_OUT) {
   // Optional local overlap check. These hashes are linkable, not anonymous.
@@ -155,12 +209,12 @@ if (process.env.SAMPLE_OUT) {
     {flag:"wx",mode:0o600});
 }
 const results = new Map();
-const missed = {};
+const missed = {}, afterMissed = {};
 const totals = {malformed,eligible:eligible.length,reachable:reachable.length,sampled:sample.length,
-  before:0,after:0,moreCalls:0,lost:0,shortest:0,beforeCalls:0,afterCalls:0,maxCalls:0};
+  before:0,after:0,moreCalls:0,lost:0,gained:0,beforeShortest:0,shortest:0,beforeCalls:0,afterCalls:0,maxCalls:0};
 for (const name of sample) {
   const prev = await measure(name,true), now = await measure(name,false);
-  if (!prev.hops) {
+  if (!prev.hops || !now.hops) {
     let id=lower(name), depth=0;
     while (next.has(id)) {
       const to = next.get(id);
@@ -168,20 +222,58 @@ for (const name of sample) {
       depth++;
       id=to;
     }
-    missed[depth]=(missed[depth]??0)+1;
+    if (!prev.hops) missed[depth]=(missed[depth]??0)+1;
+    if (!now.hops) afterMissed[depth]=(afterMissed[depth]??0)+1;
   }
+  const row = byGaps[gaps.get(lower(name))] ??= {total:0,before:0,after:0};
+  row.total++;
+  if (prev.hops) row.before++;
+  if (now.hops) row.after++;
   results.set(name,now);
   if (now.calls > prev.calls) totals.moreCalls++;
   if (prev.hops) totals.before++;
   if (now.hops) totals.after++;
   if (prev.hops && !now.hops) totals.lost++;
+  if (!prev.hops && now.hops) totals.gained++;
+  if (prev.hops === distance.get(lower(name))) totals.beforeShortest++;
   if (now.hops === distance.get(lower(name))) totals.shortest++;
   totals.beforeCalls += prev.calls;
   totals.afterCalls += now.calls;
   totals.maxCalls = Math.max(totals.maxCalls,now.calls);
 }
-console.log({...totals,missedByArchiveDepth:missed});
-if (process.env.REPLAY_FEED) {
+console.log({...totals,byGaps,missedByArchiveDepth:missed,afterMissedByArchiveDepth:afterMissed});
+// Compare packaged layers on one fixed cohort. Supply the graph built
+// before the import and use a different period for the replay stream.
+if (process.env.REPLAY_PRIOR_GRAPH) {
+  const prior = JSON.parse(fs.readFileSync(process.env.REPLAY_PRIOR_GRAPH));
+  const shared = process.env.REPLAY_FEED ? JSON.parse(fs.readFileSync(process.env.REPLAY_FEED)) : [];
+  const layer = rows => rows.filter(p=>p.offline || p.sharedHop).concat(shared);
+  const first = layer(prior.profiles), second = layer(profiles);
+  assert.deepEqual(prior.profiles.filter(p=>!p.offline && !p.sharedHop),base);
+  assert.deepEqual(prior.legends,legends);
+  assert.ok(second.length>=first.length);
+  assert.deepEqual(second.slice(0,first.length-shared.length),first.slice(0,first.length-shared.length));
+  include(first);
+  const oldGraph=base.concat(first), oldDistance=reverseBFS().distance;
+  const previous=new Map();
+  for (const name of sample) previous.set(name,await measure(name,false,oldGraph,oldDistance));
+  include(second);
+  const newGraph=base.concat(second), newDistance=reverseBFS().distance;
+  const stats={before:0,after:0,gained:0,lost:0,shorter:0,longer:0,beforeCalls:0,afterCalls:0,moreCalls:0};
+  for (const name of sample) {
+    const prev=previous.get(name), now=await measure(name,false,newGraph,newDistance);
+    if (prev.hops) stats.before++;
+    if (now.hops) stats.after++;
+    if (!prev.hops && now.hops) stats.gained++;
+    if (prev.hops && !now.hops) stats.lost++;
+    if (prev.hops && now.hops>prev.hops) stats.longer++;
+    if (now.hops && now.hops<prev.hops) stats.shorter++;
+    stats.beforeCalls+=prev.calls;
+    stats.afterCalls+=now.calls;
+    if (now.calls>prev.calls) stats.moreCalls++;
+  }
+  console.log({packaged:stats});
+} else if (process.env.REPLAY_FEED) {
   const feed = JSON.parse(fs.readFileSync(process.env.REPLAY_FEED));
   include(feed);
   const graph = base.concat(feed), reference=reverseBFS().distance;
@@ -196,4 +288,51 @@ if (process.env.REPLAY_FEED) {
     stats.calls+=result.calls;
   }
   console.log(stats);
+}
+// Simulate prior coverage from the same archive without preloading any
+// thread containing a test endpoint. This estimates potential, not D1 yield.
+function preload(heldOut, passes = 2) {
+  const edges = [];
+  for (const t of threads.values()) {
+    if ([t.owner,t.merger,...t.replies.map(([id]) => id)].some(id => id && heldOut.has(lower(id)))) continue;
+    const path = t.url.slice("https://github.com/".length);
+    for (const [writer,id] of t.replies) {
+      edges.push([t.owner,writer,path.includes("/pull/")?"PRs":"Issues","Commented on "+path,path+"#issuecomment-"+id]);
+    }
+    if (t.merger) edges.push([t.owner,t.merger,"Reviews","Merged "+path,path]);
+  }
+  const reached = new Set(known), selected = [];
+  for (let i=0;i<passes;i++) {
+    const next = new Set();
+    for (const edge of edges) {
+      const a = lower(edge[0]), b = lower(edge[1]);
+      if (reached.has(a) === reached.has(b)) continue;
+      selected.push(edge);
+      next.add(a);
+      next.add(b);
+    }
+    for (const id of next) reached.add(id);
+  }
+  return selected;
+}
+if (process.env.REPLAY_PRELOAD === "1") {
+  assert.ok(full && !process.env.REPLAY_FEED && !process.env.REPLAY_PRIOR_GRAPH,"Run preload separately in full mode");
+  const stats = {links:[],found:0,shortest:0,gained:0,lost:0,calls:0,moreCalls:0};
+  for (let fold = 0; fold < 6; fold++) {
+    const subjects = sample.filter((_,i) => i % 6 === fold);
+    if (!subjects.length) continue;
+    const edges = preload(new Set(subjects.map(lower)));
+    stats.links.push(edges.length);
+    const graph = base.concat([{a:"torvalds",groups:[],edges}]);
+    for (const name of subjects) {
+      const now = await measure(name,false,graph), prior = results.get(name);
+      if (now.hops) stats.found++;
+      if (now.hops === distance.get(lower(name))) stats.shortest++;
+      if (now.hops && !prior.hops) stats.gained++;
+      if (!now.hops && prior.hops) stats.lost++;
+      if (now.calls > prior.calls) stats.moreCalls++;
+      stats.calls += now.calls;
+    }
+  }
+  console.log({preload:stats});
 }

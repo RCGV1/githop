@@ -4,8 +4,15 @@ import { readSnapshot } from "./snapshot.mjs";
 import { legends } from "./data.mjs";
 import {reachIndex} from "./server/reach.mjs";
 const profiles = readSnapshot();
+if (process.argv.includes("--bootstrap")) {
+  const { bootstrap } = await import("./bootstrap.mjs");
+  const extra = await bootstrap(profiles,legends,process.stdin);
+  if (!extra.length) throw Error("No new rooted links in archive input");
+  profiles.push(...extra);
+  console.log("Additional archive links",extra.length);
+}
 fs.mkdirSync("dist", { recursive: true });
-fs.writeFileSync("dist/reach.json",JSON.stringify(reachIndex(profiles)));
+fs.writeFileSync("dist/reach.json",JSON.stringify(reachIndex(profiles,legends)));
 fs.rmSync("dist/site", { recursive: true, force: true });
 fs.cpSync("public", "dist/site", { recursive: true });
 import { guide } from "./render-guide.mjs";

@@ -62,3 +62,27 @@ test("sponsor counts are separate and accept only fixed slot numbers",async()=>{
   assert.equal(await post("/events",{event:"sponsor_click:33"}),400);
   assert.equal(db.prepare("SELECT COUNT(*) n FROM totals").get().n,3);
 });
+
+test("One bounded daily outcome per completed search, distinguishing index and cache", async () => {
+  const { searchEvent } = await import("./public/metrics.js");
+  const { db, post } = setup();
+  for (const [found, calls, indexed, expected] of [
+    [true, undefined, undefined, "route:index:0"],
+    [true, 0, true, "route:index:0"],
+    [true, 0, false, "route:cache:0"],
+    [true, 2, true, "route:found:2"],
+    [true, 7, false, "route:found:7"],
+    [false, 7, false, "route:miss:7"],
+    [false, 0, false, "route:miss:0"],
+    [false, 500, false, "route:miss:20"],
+  ]) {
+    const event = searchEvent(found, calls, indexed);
+    assert.equal(event, expected);
+    assert.equal(await post("/events", { event }), 204);
+  }
+  for (const event of ["route:cache:1","route:found:0","route:index:2","route:miss:21","route:user:1"])
+    assert.equal(await post("/events", { event }), 400);
+  assert.equal(await post("/events", { event:"route:found:1", login:"visitor" }), 400);
+  assert.equal(db.prepare("SELECT sum(hits) AS n FROM totals").get().n, 8);
+  assert.equal(db.prepare("SELECT hits FROM totals WHERE event='route:index:0'").get().hits, 2);
+});

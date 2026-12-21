@@ -155,8 +155,8 @@ export function createDiscovery({
   }
   async function commentSample(id, sort = "updated", combine = false) {
     check(id);
-    // Only combine for the live endpoint. Work by an intermediary still gets
-    // a full page of comments. Ignore the endpoint's own threads as edges.
+    // Combine for the first endpoint or an isolated author’s respondent.
+    // A person’s own threads are only leads until participants are verified.
     const sample = await queue(sort + "/" + key(id), async () => {
       const q = new URLSearchParams({
         q: "commenter:" + id + (combine ? " OR author:" : " -author:") + id,

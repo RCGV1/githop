@@ -584,7 +584,7 @@ test("Older authored work requires a real reply or confirmed public merge", asyn
     }});
     const result = await create(api)({...search,b:"legend"});
     assert.equal(result.paths.legend?.length??0,["merged","comment"].includes(kind)?1:0);
-    assert.equal(calls.length,5);
+    assert.equal(calls.length,4);
     assert.equal(new URL(calls.find(u=>u.includes("/search/"))).searchParams.get("advanced_search"),"true");
   }
 });
@@ -604,13 +604,13 @@ test("Two failed contacts leave at most one thread read, even with several follo
   assert.equal(calls,7);
 });
 
-test("A saved author lookup can bridge through a verified respondent in six total requests",async()=>{
+test("A saved author lookup can bridge through a verified respondent in five total requests",async()=>{
   const calls=[];
   const api=createDiscovery({request:async url=>{
     calls.push(url);
     const q=new URL(url).searchParams.get("q");
     if(q==="commenter:visitor OR author:visitor") return json({items:[{...issue("visitor"),comments:1}]});
-    if(q==="commenter:respondent -author:respondent") return json({items:[issue("legend",2)]});
+    if(q==="commenter:respondent OR author:respondent") return json({items:[issue("legend",2)]});
     if(url.includes("/issues/1/comments")) return json([{
       user:human("respondent"),id:7,issue_url:"https://api.github.com/repos/example/code/issues/1",
       html_url:"https://github.com/example/code/issues/1#issuecomment-7"
@@ -619,7 +619,7 @@ test("A saved author lookup can bridge through a verified respondent in six tota
   }});
   const result=await create(api)({...search,b:"legend"});
   assert.deepEqual(result.paths.legend.map(e=>e.to),["respondent","legend"]);
-  assert.equal(calls.length,6);
+  assert.equal(calls.length,5);
 });
 test("A full combined page still uses a separate author search and never a third read",async()=>{
   let calls=0;
@@ -648,5 +648,32 @@ test("A closer's existing PR read can confirm a merge without attributing the au
     assert.equal(p.edges.length,merger==="visitor"?1:0);
     assert.deepEqual(p.groups,[]);
     assert.equal(calls,2);
+  }
+});
+
+test("An isolated author can cross a second verified issue without increasing the six-read budget", async () => {
+  for (const valid of [true,false]) {
+    const calls = [];
+    const api = createDiscovery({request:async url => {
+      calls.push(url);
+      const q = new URL(url).searchParams.get("q");
+      if (q) {
+        const id = q.split(" ")[0].slice("commenter:".length);
+        assert.equal(q,"commenter:"+id+" OR author:"+id);
+        return json({items:[{...issue(id,id === "visitor" ? 1 : 2),comments:1}]});
+      }
+      if (url.includes("/comments?")) {
+        const first = url.includes("/issues/1/");
+        const n = first ? 1 : 2;
+        return json([{user:human(first ? "respondent" : "legend"),id:n,
+          issue_url:"https://api.github.com/repos/example/code/issues/"+n,
+          html_url:issue("",first || valid ? n : 9).html_url+"#issuecomment-"+n}]);
+      }
+      return json([]);
+    }});
+    const result = await create(api)({...search,b:"legend"});
+    assert.deepEqual(result.paths.legend?.map(e=>e.to) ?? [],valid ? ["respondent","legend"] : []);
+    assert.equal(calls.length,6);
+    assert.ok(!calls.some(url => url.includes("/events/")));
   }
 });

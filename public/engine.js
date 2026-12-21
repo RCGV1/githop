@@ -1,7 +1,16 @@
 import { browserRoutes } from "./routes.js";
 import { createDiscovery, ServiceError } from "./discovery.js";
 import { profileCache } from "./browser-cache.js";
-const api = createDiscovery({ cache: profileCache() });
+// Count actual GitHub fetches. Cache hits, graph downloads and page assets
+// never reach this transport. No URLs or account names enter the metric.
+let attempts = 0;
+const api = createDiscovery({
+  cache: profileCache(),
+  request(...args) {
+    attempts++;
+    return fetch(...args);
+  },
+});
 let ready, latest, loadedAt=0;
 async function initialize() {
   // Same two assets for every visitor. No search terms leave the worker.
@@ -32,12 +41,13 @@ self.onmessage = async ({ data }) => {
     });
     const routes = await ready;
     if (!current()) return;
+    const before = attempts;
     const result = await routes(
       data,
       (progress) => postMessage({ serial, progress }),
       current,
     );
-    if (current()) postMessage({ serial, result });
+    if (current()) postMessage({ serial, result: { ...result, githubRequests: attempts - before } });
   } catch (err) {
     if (current())
       postMessage({

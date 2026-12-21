@@ -38,7 +38,7 @@ You can also supply a JSON array of profiles with a login in `a`, an array of `g
 | [public](public/) | UI, browser search, evidence collection, route scoring and share images |
 | [server](server/) | Public graph feed, optional verification, aggregate counts and contact form |
 | [server/drizzle](server/drizzle/) | Ordered D1 migrations for an empty database |
-| [worker.mjs](worker.mjs) | Cloudflare API routing, rate limits and scheduled inquiry cleanup |
+| [worker.mjs](worker.mjs) | Cloudflare API routing, rate limits, pending verification and inquiry cleanup |
 
 Search runs in a browser Web Worker. Static assets, including the public graph, can be served directly by Cloudflare. The server accepts public source hints for independent verification when enabled. Browser-reported counts are approximate. They do not create graph edges.
 
@@ -56,7 +56,7 @@ Copyright 2026 Benjamin Faershtein. GitHop source code is distributed under the 
 
 ### Production release
 
-The production host uses the same Worker and migrations as local development. Run `node production-config.mjs` with the production database identifier in `GITHOP_D1_ID` to generate the ignored Wrangler configuration for githop.app. It enables on-demand verification. Keep preview verification off. The cap is 500 server GitHub requests per UTC day per D1 database. A suggestion can cost one or two reads. GitHub may throttle earlier, especially without server-side OAuth. Browser discovery uses a separate allowance.
+The production host uses the same Worker and migrations as local development. Run `node production-config.mjs` with the production database identifier in `GITHOP_D1_ID` to generate the ignored Wrangler configuration for githop.app. It enables on-demand verification and a three-minute trigger for waiting jobs. Verify the cron schedule as well as the Worker upload. An empty queue uses no GitHub requests. Keep preview verification off. The cap is 500 server GitHub requests per UTC day per D1 database. A suggestion can cost one or two reads. GitHub may throttle earlier, especially without server-side OAuth. Browser discovery uses a separate allowance.
 
 Build with the reviewed snapshot, run the tests and push the exact source to GitHub before deploying. The deployment configuration uses the githop.app domain and production D1. Use `pnpm dlx wrangler@4.175.0 deploy --config wrangler.production.json --dry-run` to validate it before release. Check `/hop-status` and the public feed after release. To pause checks, set GITHOP_VERIFY to off and redeploy. Existing verified evidence remains available until expiry.
 
@@ -74,10 +74,22 @@ After building with the public snapshot, stream one [GH Archive](https://www.gha
 curl -fsSL https://data.gharchive.org/2021-09-14-10.json.gz | gzip -dc | node replay.mjs
 ```
 
-The benchmark excludes previously indexed accounts and samples people seen on at most two threads in that hour. It uses the curated graph without supplemental archive imports. Independent reverse BFS finds which accounts can reach Linus using the graph plus all sampled public comments and merges. Up to 100 reachable accounts are selected in deterministic hash order. Each cold search sees only simulated GitHub responses for the requested activity. The baseline uses separate commenter and author searches. The comparison combines those searches and can spend the saved read on a participant. The archive depth measures consecutive archive links at the start of one shortest reference path for each baseline miss. The replay validates every returned hop and measures shortest paths against the reference graph.
+The benchmark excludes previously indexed accounts and samples people seen on at most two threads in that hour. It uses the curated graph without supplemental archive imports. Independent reverse BFS finds which accounts can reach Linus using the graph plus all sampled public comments and merges. Up to 100 reachable accounts are selected in deterministic hash order. Each cold search sees only simulated GitHub responses for the requested activity. The baseline uses separate commenter and author searches. The comparison combines those searches and can spend the saved read on a participant. The archive depth measures consecutive archive links at the start of one shortest reference path for misses in both runs. The replay validates every returned hop and measures shortest paths against the reference graph.
 
-This tests retrieval on a limited historical slice. It omits live follow lists, memberships, recent activity and the rest of GitHub history. Its success rate cannot be extrapolated to site traffic.
+For a broader comparison, set `REPLAY_FULL=1` to include prolific accounts and sample up to 2,000 reachable people. This mode checks the event actor and artifact URLs and models the events page using recorded merges. A merge can trigger one extra PR detail read, raising the simulated ceiling from seven to eight. Set `REPLAY_LIMIT` to override either sample size. To compare against a previous implementation, point `REPLAY_CONTROL` at a trusted local `public` directory. The benchmark executes its discovery and routing modules for the baseline. Both runs use the same graph, enabled modes and input order.
 
+```sh
+control=$(mktemp -d)
+git archive 1cc9bbe public | tar -x -C "$control"
+gzip -dc first-hour.json.gz second-hour.json.gz | \
+  REPLAY_FULL=1 REPLAY_CONTROL="$control/public" node replay.mjs
+```
+
+The full replay sets the simulated comment count to at least the number of recorded replies, since some issue snapshots predate their comments. The `byGaps` output groups accounts by the minimum number of missing links across any route to the target. An indexed link costs zero and each new archive link costs one.
+
+Set `REPLAY_PRELOAD=1` with `REPLAY_FULL=1` to estimate the value of indexing nearby collaborations. The experiment divides the sample into six groups. For each group it discards every thread involving a member of that group from the preload, then expands two steps from the packaged index through the remaining threads. The browser still has to discover the test user’s links. This optimistic simulation draws on the same archive period and assumes all selected links have already been verified. It does not estimate the number of GitHub requests needed to build the index. Run it separately from `REPLAY_FEED`, which tests an actual saved feed.
+
+Keep the same snapshot, archive files, order and exclusions when repeating the comparison. The benchmark treats input hours as one activity sample. It cannot reproduce GitHub’s search ordering, live follows, memberships, unrelated events or the rest of GitHub history. Only accounts reachable in the reference graph enter the sample. Its success rate cannot be extrapolated to site traffic.
 
 For disjoint batches, set `SAMPLE_OUT` to a new private file on the first run and `EXCLUDE_SAMPLE` to that file on the next. The optional files contain linkable hashes of public handles. Keep them outside the repository. To simulate shared evidence, set `REPLAY_FEED` to a local copy of the public hop index, or use an earlier, separate GH Archive hour as below. The simulation applies public comment and merger checks and keeps two passes of links near the packaged graph. It measures a fixed sample chosen before adding the feed. It does not upload anything or simulate D1 scheduling.
 
@@ -86,3 +98,8 @@ mkdir -p .private
 curl -fsSL https://data.gharchive.org/2024-02-08-10.json.gz | gzip -dc | node replay-feed.mjs > .private/earlier.json
 curl -fsSL https://data.gharchive.org/2024-02-08-11.json.gz | gzip -dc | REPLAY_FEED=.private/earlier.json node replay.mjs
 ```
+
+
+### Measuring graph growth
+
+See [the archive build](docs/bootstrap.md) for adding public evidence without live API reads and [aggregate metrics](docs/metrics.md) for measuring search outcomes. The daily budget is shared by browser-triggered and scheduled verification. An archive build is independent of the live queue.

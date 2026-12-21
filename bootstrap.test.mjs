@@ -1,0 +1,61 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { Readable } from "node:stream";
+import { bootstrap,archiveEvidence } from "./bootstrap.mjs";
+
+const user = (login,id) => ({type:"User",login,id});
+function comment(owner,actor) {
+  const path = "https://github.com/org/repo/issues/1";
+  return {public:true,actor,type:"IssueCommentEvent",created_at:"2024-05-01T12:12:00Z",
+    org:{id:123,login:"org"},repo:{id:456,name:"org/repo"},
+    payload:{action:"created",issue:{id:123,number:1,user:owner,html_url:path},
+      comment:{id:456,user:actor,html_url:path+"#issuecomment-456",body:"discarded"}}};
+}
+const alice=user("alice",1), bob=user("bob",2), carol=user("carol",3);
+const run = rows => bootstrap([{a:"legend",groups:[],edges:[
+  ["alice","legend","Social"],["legend","reverse","Social"]
+]}],[["legend"]],Readable.from(rows.map(r=>JSON.stringify(r)+"\n")));
+
+test("Bootstrap respects follows, isolates two waves and discards text and duplicates", async()=>{
+  const input = [comment(carol,user("third",4)),comment(bob,carol),comment(alice,bob),
+    comment(alice,bob),comment(user("reverse",5),user("stranger",6))];
+  const output = await run(input);
+  assert.deepEqual(output.map(p=>p.a),["bob","carol"]);
+  assert.deepEqual(await run(input.reverse()),output);
+  assert.ok(!JSON.stringify(output).includes("discarded"));
+  assert.deepEqual(await run([...input,comment(alice,user("Bob",99))]),[]);
+});
+test("Reject mismatched actors, apps, bots and unauthenticated evidence",()=>{
+  for(const edit of [
+    e=>e.actor=carol, e=>e.public=false, e=>e.payload.comment.performed_via_github_app={},
+    e=>e.payload.comment.user={...bob,type:"Bot"}, e=>e.org.login="another",
+    e=>e.payload.comment.html_url+="0"
+  ]) {
+    const e=comment(alice,bob);
+    edit(e);
+    assert.equal(archiveEvidence(e),undefined);
+  }
+});
+test("A verified merge supersedes comments and requires the same public repository",async()=>{
+  const e=comment(alice,bob);
+  e.type="PullRequestEvent";
+  const pr={user:alice,id:789,number:1,html_url:"https://github.com/org/repo/pull/1",
+    merged:true,merged_at:e.created_at,merged_by:bob,base:{repo:{id:456,full_name:"org/repo",private:false}}};
+  e.payload={action:"closed",pull_request:pr};
+  assert.equal((await run([e,comment(alice,bob)]))[0].edges[0][2],"Reviews");
+  pr.base.repo.private=true;
+  assert.equal(archiveEvidence(e),undefined);
+  pr.base.repo.private=false;
+  pr.base.repo.id=987;
+  assert.equal(archiveEvidence(e),undefined);
+});
+test("Input volume cannot expand the packaged evidence beyond its byte budget",async()=>{
+  const rows=Array.from({length:1600},(_,i)=>comment(alice,user("person"+i,i+10)));
+  const output=await run(rows);
+  assert.ok(output.length>0 && output.length<rows.length);
+  assert.ok(Buffer.byteLength(JSON.stringify(output))<=240000);
+});
+test("A badly truncated batch fails without printing the raw input",async()=>{
+  const rows=Array(26).fill('{"type":"IssueCommentEvent","body":"discarded"\n');
+  await assert.rejects(bootstrap([],[],Readable.from(rows)),{message:"Too many malformed archive records"});
+});

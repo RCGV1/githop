@@ -7,7 +7,7 @@ import { paintCard } from "./cards.js";
 import { lookup } from "./search.js";
 import { showSponsors, sponsors } from "./sponsor.js";
 showSponsors(sponsors);
-import { track } from "./metrics.js";
+import { track, searchEvent } from "./metrics.js";
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 
@@ -252,7 +252,6 @@ async function run(value, guess = null, via = "", legend = null) {
   // Mark the clicked button without resizing the result or moving the grid.
   legend?.setAttribute("aria-busy", "true");
   if (legend) $("results").inert = true;
-  track("search");
   try {
     const result = await lookup(a, b, n, (msg) => {
       if (!legend && n === serial) $("status").textContent = msg;
@@ -266,12 +265,14 @@ async function run(value, guess = null, via = "", legend = null) {
     const selected = chosen || paths[0];
     $("results").inert = false;
     show(selected, guess, !!legend);
+    track(searchEvent(!!selected, result.githubRequests, result.precomputed));
     if (!openedResult && result.communityEligible) {
       countPath(selected);
       if (!legend) suggestProject(result.resourceHints ?? result.orgHints);
     }
   } catch (e) {
     if (n === serial) {
+      track("route_error");
       showForm();
       const status = $("status");
       status.textContent = e.message;
@@ -514,7 +515,6 @@ function show(path, guess, switching = false) {
   refreshLegends();
   if (!path) {
     showForm();
-    track("empty");
     const hint = data.noPublicOrgs
       ? "We didn’t find a public route yet. Try someone you’ve worked with, or pick another developer below."
       : "Try a teammate or pick another developer below. A new pull request could open your next path.";

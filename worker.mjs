@@ -1,11 +1,15 @@
 import {cleanup} from "./server/intake.mjs";
 import {apiPaths,serveApi} from "./server/endpoints.mjs";
+import {drainOne,publicGithub} from "./server/growth.mjs";
 import reach from "./dist/reach.json";
 
-// Cloudflare routes static files before invoking the Worker. The optional
-// cleanup job only removes expired messages, never calls GitHub.
+// Visits and scheduled work share a single atomic D1 reservation.
 export default {
-  async scheduled(_,env){await env.DB.prepare(cleanup).run()},
+  async scheduled(event,env){
+    if(new Date(event.scheduledTime).getUTCMinutes()===0)await env.DB.prepare(cleanup).run();
+    if(env.GITHOP_VERIFY==="on")
+      await drainOne(env.DB,Date.now(),publicGithub(env),()=>reach);
+  },
   async fetch(req,env,ctx){
     const path=new URL(req.url).pathname;
     if(!apiPaths.has(path))return new Response("Not found",{status:404});

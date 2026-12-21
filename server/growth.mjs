@@ -1,3 +1,4 @@
+import {extendReach} from "./reach.mjs";
 import { excluded } from "../public/accounts.js";
 
 const dayMs=86400000;
@@ -100,11 +101,14 @@ function callCost(key){
 // Estimated new ordered pairs per previously disconnected person. A new
 // incoming edge inherits the anchor's downstream reach, and vice versa.
 // Project reach is only a proxy until GitHub identifies the participants.
-export function estimatedGain(key,index){
+function anchorKey(key){
   const list=listKey(key), thread=threadKey(key);
-  const lookup=list ? (list.kind==="members"?key:"user/"+list.name) :
+  return list ? (list.kind==="members"?key:"user/"+list.name) :
     thread ? "repo/"+thread.repo : "members/"+key;
-  const [up,down]=index[lookup]??[1,1];
+}
+export function estimatedGain(key,index){
+  const list=listKey(key);
+  const [up,down]=index[anchorKey(key)]??[1,1];
   const gain=list?.kind==="following"?down:list?.kind==="followers"?up:up+down;
   return gain/callCost(key);
 }
@@ -112,7 +116,7 @@ export function estimatedGain(key,index){
 export async function learnedProfiles(db,now=Date.now()){
   // Reserve space for short-lived rosters independently of thread expiry.
   const day=Math.floor(now/dayMs);
-  const byAuthor=new Map();
+  const selected=[];
   // Limit both D1 response size and browser graph growth. Favor recent,
   // useful samples and keep each resource whole. Never page by visitor.
   for(const [category,limit] of [["discussion",384],["list",128]]){
@@ -130,11 +134,17 @@ export async function learnedProfiles(db,now=Date.now()){
           (l.path?.length||0)*2+(l.org?.length||0)*2+(l.member?.length||0),0);
         if(size>remaining)continue;
         remaining-=size;
-        for(const link of links)addLink(link);
+        selected.push(...links);
       }
       if(results.length<32 || remaining<128)break;
     }
   }
+  return profilesFor(selected);
+}
+
+function profilesFor(links){
+  const byAuthor=new Map();
+  for(const link of links)addLink(link);
   function addLink(link){
     const {owner,writer,mode,path,ids}=link;
     if(mode==="Orgs"){
@@ -154,6 +164,48 @@ export async function learnedProfiles(db,now=Date.now()){
       merged?path:path+"#issuecomment-"+ids.at(-1)]);
   }
   return [...byAuthor.values()];
+}
+
+// Targets are in requests, not jobs. Borrow unused capacity for new
+// evidence, never for rechecks. No client supplies a lane or a score.
+export const targets={bridge:250,expand:150,explore:75,recheck:25};
+export function chooseJob(rows,index,spent,day,left){
+  const choices=[];
+  for(const row of rows){
+    const cost=callCost(row.org);
+    if(cost>left)continue;
+    const tag=index[anchorKey(row.org)]?.[2];
+    const list=listKey(row.org);
+    const lane=row.refresh ? "recheck" :
+      !tag ? "explore" : list?.kind==="following" ? "expand" :
+      list?.kind==="followers" ? "explore" : "bridge";
+    const used=spent[lane]??0;
+    if(row.refresh && used+cost>targets.recheck)continue;
+    const age=row.refresh ? 0 : Math.min(7,Math.max(0,day+7-row.expires));
+    const score=Math.log2(1+estimatedGain(row.org,index))+3*age+
+      (tag===1 ? 4 : tag===2 ? 2 : 0);
+    choices.push({key:row.org,lane,score,ratio:used/targets[lane],refresh:!!row.refresh});
+  }
+  return choices.sort((a,b)=>a.ratio-b.ratio || b.score-a.score)[0];
+}
+
+const growthCache=new WeakMap();
+async function coverage(db,base,now){
+  const cached=growthCache.get(db);
+  if(cached && cached.until>now && cached.base===base)return cached;
+  const profiles=await learnedProfiles(db,now);
+  const result={base,profiles,index:extendReach(base,profiles),until:now+300000};
+  growthCache.set(db,result);
+  return result;
+}
+
+async function usage(db,date){
+  const {results}=await db.prepare("SELECT event,hits FROM totals WHERE day=? AND event LIKE 'growth:%'").bind(date).all();
+  return Object.fromEntries(results.map(r=>[r.event.slice(7),r.hits]));
+}
+function counter(db,date,name,value){
+  return db.prepare(`INSERT INTO totals(day,event,hits) VALUES(?,?,?)
+    ON CONFLICT(day,event) DO UPDATE SET hits=hits+excluded.hits`).bind(date,"growth:"+name,value);
 }
 
 let nextCheck=0;
@@ -196,17 +248,21 @@ export async function suggestOrg(req,db,ctx,request=fetch,reach) {
 
 export async function queueOrg(db,org,now=Date.now(),request=fetch,reach){
   const day=Math.floor(now/dayMs);
-  // One row per public resource. A duplicate never increments popularity.
-  await db.prepare(`INSERT INTO org_samples(org,state,expires,payload)
-    SELECT ?,'pending',?,'[]' WHERE (SELECT count(*) FROM org_samples WHERE state='pending' AND expires>?)<${pendingLimit}
-    ON CONFLICT(org) DO UPDATE SET state='pending',expires=excluded.expires,payload='[]',items=0,gain=0
-    WHERE org_samples.expires<=?`).bind(org,day+7,day,day).run();
+  await enqueue(db,org,day);
   if(now<nextCheck)return;
   nextCheck=now+jobInterval;
   try {
     const until=await drainOne(db,now,request,reach);
     if(until)nextCheck=until;
   } catch(e){nextCheck=now+jobInterval;throw e;}
+}
+
+async function enqueue(db,org,day){
+  // One row per public resource. A duplicate never increments popularity.
+  await db.prepare(`INSERT INTO org_samples(org,state,expires,payload)
+    SELECT ?,'pending',?,'[]' WHERE (SELECT count(*) FROM org_samples WHERE state='pending' AND expires>?)<${pendingLimit}
+    ON CONFLICT(org) DO UPDATE SET state='pending',expires=excluded.expires,payload='[]',items=0,gain=0
+    WHERE org_samples.expires<=?`).bind(org,day+7,day,day).run();
 }
 
 // A single atomic D1 reservation protects the whole deployment. Idle days
@@ -220,11 +276,19 @@ export async function drainOne(db,now=Date.now(),request=fetch,reach=()=>({})){
   const {results}=await db.prepare("SELECT org,expires FROM org_samples WHERE state='pending' AND expires>? ORDER BY expires,random() LIMIT ?").bind(day,pendingLimit).all();
   const jobs=results.filter(row=>callCost(row.org)<=left);
   if(!jobs.length)return;
-  const index=await reach();
-  // Each day of waiting is worth three doublings of estimated gain.
-  const score=row=>Math.log2(1+estimatedGain(row.org,index))+3*(day+7-row.expires);
-  jobs.sort((a,b)=>score(b)-score(a));
-  const key=jobs[0].org, thread=threadKey(key), list=listKey(key);
+  const date=new Date(now).toISOString().slice(0,10);
+  const spent=await usage(db,date);
+  // Only refresh useful evidence when there is real demand. Keep the old
+  // evidence available until the replacement is verified or it expires.
+  if((spent.recheck??0)<targets.recheck){
+    const stale=await db.prepare(`SELECT org,expires,1 AS refresh FROM org_samples
+      WHERE state='verified' AND expires=? AND gain>0 ORDER BY gain DESC LIMIT 8`).bind(day+1).all();
+    jobs.push(...stale.results);
+  }
+  const view=await coverage(db,await reach(),now);
+  const {index}=view;
+  const {key,lane,refresh}=chooseJob(jobs,index,spent,day,left);
+  const thread=threadKey(key), list=listKey(key);
   // Reserve both reads up front. On failure a crashed isolate may waste a
   // slot, but can never spend an unreserved call. Refund unused reads below.
   const reserved=callCost(key), next=now+jobInterval;
@@ -235,10 +299,12 @@ export async function drainOne(db,now=Date.now(),request=fetch,reach=()=>({})){
     .bind(day,reserved,next,now).first();
   if(!claim)return;
   let calls=0, phase="database", until=next, outcome;
-  async function finish(status){
+  async function finish(status,added=0,writes=[]){
     if(status.endsWith("-error") || /^github-5/.test(status))until=Math.max(until,now+300000);
-    await db.prepare("UPDATE org_budget SET next=?,outcome=?,used=used-? WHERE slot=1 AND next=?")
-      .bind(until,status,reserved-calls,next).run();
+    await db.batch([...writes,counter(db,date,lane,calls),
+      ...(added ? [counter(db,date,"connected",added)] : []),
+      db.prepare("UPDATE org_budget SET next=?,outcome=?,used=used-? WHERE slot=1 AND next=?")
+        .bind(until,status,reserved-calls,next)]);
     return until;
   }
   async function read(path){
@@ -294,9 +360,27 @@ export async function drainOne(db,now=Date.now(),request=fetch,reach=()=>({})){
     const state=links.length?"verified":"empty";
     const lifetime=links.length && !list ? 30 : 7;
     const gain=Math.round(estimatedGain(key,index)*links.length);
-    await db.prepare("UPDATE org_samples SET state=?,expires=?,payload=?,items=?,category=?,gain=? WHERE org=? AND state='pending'")
-      .bind(state,day+lifetime,JSON.stringify(links),links.length,list?"list":"discussion",gain,key).run();
-    return finish(outcome??state);
+    const writes=[db.prepare("UPDATE org_samples SET state=?,expires=?,payload=?,items=?,category=?,gain=? WHERE org=? AND state=?")
+      .bind(state,day+lifetime,JSON.stringify(links),links.length,list?"list":"discussion",gain,key,refresh?"verified":"pending")];
+    const profiles=links.length ? view.profiles.concat(profilesFor(links)) : view.profiles;
+    const updated=links.length ? extendReach(view.base,profiles) : index;
+    const added=Object.keys(updated).filter(k=>updated[k][2] && !index[k]?.[2]).length;
+    const done=await finish(outcome??state,added,writes);
+    if(refresh)growthCache.delete(db);
+    else if(links.length)growthCache.set(db,{...view,profiles,index:updated});
+    // Expand at most one new collaborator per verified discussion sample.
+    // Follow lists and rechecks cannot trigger more expansion.
+    if(!list && !refresh && added){
+      const candidates=new Map();
+      for(const link of links)for(const name of [link.owner,link.writer]){
+        const id=name.toLowerCase(), k="user/"+id;
+        if(updated[k]?.[2] && !index[k]?.[2])
+          candidates.set(id,(candidates.get(id)??0)+(link.mode==="Reviews"?2:1));
+      }
+      const best=[...candidates].sort((a,b)=>b[1]-a[1])[0];
+      if(best)await enqueue(db,"following/"+best[0],day).catch(()=>{});
+    }
+    return done;
   } catch {
     return finish(outcome??phase+"-error");
   }
@@ -310,4 +394,11 @@ export async function growthStatus(db,now=Date.now()){
     coalesce(sum(items) FILTER(WHERE state='verified'),0) AS activeRecords FROM org_samples WHERE expires>?`).bind(day).first();
   const wait=budget?.day===day && budget.used>=dailyCalls ? Math.max(budget.next,(day+1)*dayMs) : budget?.next;
   return {dailyLimit:dailyCalls,...(counts.pending ? {retryAfterMinutes:Math.max(0,Math.ceil(((wait??0)-now)/60000))} : {}),requestsToday:budget?.day===day?budget.used:0,lastCheck:budget?.outcome??"none",...counts};
+}
+
+
+export async function growthMetrics(db,now=Date.now()){
+  const {connected=0,...requests}=await usage(db,new Date(now).toISOString().slice(0,10));
+  const total=Object.values(requests).reduce((a,b)=>a+b,0);
+  return {targets,requests,connected,connectedPerRequest:total?Number((connected/total).toFixed(3)):null};
 }
