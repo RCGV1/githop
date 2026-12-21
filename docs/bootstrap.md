@@ -58,3 +58,32 @@ The expanded release used the three seed hours above and these additional UTC ho
 The build stores the UTC hour, two handles and relative artifact URL for each link. It restores and compares every profile before writing the site. Both batches together must fit in 240,000 bytes. The 692 seed links and 2,091 additions used 239,967 bytes. The SHA-256 of the serialized archive array was `84e39f019170afe4287f823fef0d0b4834132a726923f49b354cc78c6d1ae2a4`.
 
 Before the final merge shortcut and reload fixes, four disjoint historical cohorts included 3,033 accounts with known routes to Linus. With the shared feed held fixed, the seed build found 2,165 routes. The extended build with the extra shortcut check found 2,635. Of the previous matches, 43 became shorter and 39 became longer. Simulated browser reads fell from 14,229 to 13,481 overall and increased for 139 accounts. This comparison measures both the routing and data changes. It does not estimate the live success rate.
+
+## Sample additional project communities
+
+Use `--communities` with both previous inputs. Keep this third file separate from the evaluation data. It has its own 100,000-pair and 240,000-byte limits. All three inputs share the actor ID checks. The combined archive must fit in 480,000 bytes.
+
+```sh
+gzip -dc seed*.json.gz | node build.mjs --bootstrap --extend "$extension" --communities "$communities"
+gzip -dc held-out*.json.gz | REPLAY_FULL=1 REPLAY_PRIOR_GRAPH=.private/prior.json \
+  EXCLUDE_SAMPLE=.private/excluded-hashes REPLAY_FEED=.private/earlier.json node replay.mjs
+```
+
+Use the preceding two-batch graph as the prior graph. For this comparison the optional feed was frozen across runs. Exclusions are lowercase login SHA-256 digests, one per line. Keep them local. The same person may have multiple handles.
+
+The selector first favors routes toward Linus. It ranks each organization's candidates by their number of distinct collaborators, then merge evidence and a stable pair key. It adds the rank within the organization to the number of existing artifacts for that organization and considers lower totals first. Only a checked comment or merge can create a link. The organization comes from the repository path and implies no membership.
+
+### Offline trial
+
+The additional UTC hours were 2023-01-18-5, 2023-07-26-15, 2023-09-12-19, 2024-02-08-12, 2024-06-11-21, 2024-12-03-8, 2025-03-27-3 and 2025-05-13-10. The new batch added 2,714 links and public artifacts from 412 previously unrepresented project owners. The compressed graph grew by about 73 KB.
+
+The two evaluation sets used disjoint accounts outside the curated base, excluding prior test accounts and manually supplied examples. Every account scored had a path to Linus in a separate reverse search over the curated graph and held-out activity. Each batch pooled four UTC hours. The replay used only public organization-owned projects, retained observed replies in place of total comment counts and simulated empty follow and organization pages.
+
+| Held-out hours | Prior | Expanded |
+| --- | ---: | ---: |
+| 2022-08-23-4, 2023-03-06-21, 2024-08-22-7, 2025-01-15-12 | 558/625 | 568/625 |
+| 2021-11-16-19, 2022-07-06-11, 2024-10-09-16, 2025-07-17-6 | 592/639 | 599/639 |
+
+Of 1,109 accounts absent from the expanded graph and feed (`unseen`), 996 previously reached Linus and 1,012 did after expansion. For 353 people whose sampled work was entirely under project owners missing from the original graph's public discussion and merge links (`newOrgs`), the count rose from 304 to 308. The subsets overlap.
+
+No prior match disappeared. Fourteen routes shortened and sixteen lengthened. Browser reads fell from 5,625 to 5,436 overall, with ten accounts using more. Ranking the same additional input by the original collaborator rule produced identical route lengths and read counts, covering three fewer project owners. The evidence expansion explains the observed gain. These are historical results conditional on known reachability. They do not estimate the fraction of all GitHub users who can connect.

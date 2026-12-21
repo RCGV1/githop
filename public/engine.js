@@ -16,7 +16,7 @@ let ready, latest, loadedAt=0;
 async function initialize() {
   // Same two assets for every visitor. No search terms leave the worker.
   const [response, live] = await Promise.all([
-    fetch("/graph.json?people=9", {referrerPolicy:"no-referrer"}),
+    fetch("/graph.json?people=10", {referrerPolicy:"no-referrer"}),
     fetch("/hop-index", {signal:AbortSignal.timeout(2500),referrerPolicy:"no-referrer"})
       .then(r => r.ok ? r.json() : null).catch(() => null)
   ]);

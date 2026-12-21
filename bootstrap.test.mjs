@@ -93,3 +93,17 @@ test("Extension rejects conflicting handles across batches and honors the residu
   assert.ok(!extra.some(p=>p.a==="carol"));
   assert.ok(Buffer.byteLength(JSON.stringify(extra.map(archiveRow)))<=600);
 });
+
+test("Community expansion reserves space for new orgs without inferring links from them",async()=>{
+  const root=[{a:"alice",edges:[["alice","known","Issues","Commented on org/repo/issues/2","org/repo/issues/2"]],groups:[]}];
+  const other=(name,writer)=>JSON.stringify(comment(alice,writer))
+    .replaceAll("org/repo",name+"/repo").replace('"login":"org"','"login":"'+name+'"');
+  const rows=[JSON.stringify(comment(alice,bob)),other("neworg",carol),
+    other("neworg",user("david",5)),other("zeta",user("zack",6)),
+    JSON.stringify(comment(user("isolated",7),user("other",8)))];
+  const expand=lines=>bootstrap(root,[["alice"]],Readable.from(lines.join("\n")),
+    {communities:true,encode:archiveRow,budget:180});
+  const result=await expand(rows);
+  assert.deepEqual(result.map(p=>p.a),["carol","zack"]);
+  assert.deepEqual(await expand(rows.reverse()),result);
+});

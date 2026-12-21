@@ -276,8 +276,27 @@ if (process.env.REPLAY_PRIOR_GRAPH) {
   include(second);
   const newGraph=base.concat(second), newDistance=reverseBFS().distance;
   const stats={before:0,after:0,gained:0,lost:0,shorter:0,longer:0,beforeCalls:0,afterCalls:0,moreCalls:0};
+  // include(second) has added all packaged accounts and the shared feed.
+  // Held-out archive participants alone are never added to known.
+  const originalOrgs = new Set();
+  for (const profile of prior.profiles) for (const edge of profile.edges) {
+    const path = edge[4];
+    if (path && /\/(issues|pull)\//.test(path)) originalOrgs.add(lower(path.split("/")[0]));
+  }
+  const subset = () => ({sampled:0,before:0,after:0,beforeCalls:0,afterCalls:0});
+  const unseen=subset(), newOrgs=subset();
+  function count(row,prev,now) {
+    row.sampled++;
+    if (prev.hops) row.before++;
+    if (now.hops) row.after++;
+    row.beforeCalls+=prev.calls;
+    row.afterCalls+=now.calls;
+  }
   for (const name of sample) {
     const prev=previous.get(name), now=await measure(name,false,newGraph,newDistance);
+    if (!known.has(lower(name))) count(unseen,prev,now);
+    if ([...work.get(name)].every(t=>!originalOrgs.has(lower(t.url.split("/")[3]))))
+      count(newOrgs,prev,now);
     if (prev.hops) stats.before++;
     if (now.hops) stats.after++;
     if (!prev.hops && now.hops) stats.gained++;
@@ -288,7 +307,7 @@ if (process.env.REPLAY_PRIOR_GRAPH) {
     stats.afterCalls+=now.calls;
     if (now.calls>prev.calls) stats.moreCalls++;
   }
-  console.log({packaged:stats});
+  console.log({packaged:stats,unseen,newOrgs});
 } else if (!packaged && process.env.REPLAY_FEED) {
   const feed = JSON.parse(fs.readFileSync(process.env.REPLAY_FEED));
   include(feed);

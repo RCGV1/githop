@@ -6,6 +6,9 @@ import {reachIndex} from "./server/reach.mjs";
 import { archiveRow, unpackGraph } from "./public/archive.js";
 const profiles = readSnapshot();
 const extend = process.argv.indexOf("--extend");
+const communities = process.argv.indexOf("--communities");
+if (communities !== -1 && (extend === -1 || !process.argv[communities+1]))
+  throw Error("Use --bootstrap --extend additional.jsonl --communities communities.jsonl");
 let archive;
 if (extend !== -1 && (!process.argv.includes("--bootstrap") || !process.argv[extend+1]))
   throw Error("Use --bootstrap --extend additional.jsonl with seed events on stdin");
@@ -24,11 +27,21 @@ if (process.argv.includes("--bootstrap")) {
     if (!additions.length) throw Error("Archive extension has no usable links or space");
     archive.push(...additions.map(archiveRow));
     profiles.push(...additions);
-    const bytes=Buffer.byteLength(JSON.stringify({archive}));
+    const archiveSize = () => Buffer.byteLength(JSON.stringify({archive}));
+    if (archiveSize()>240000) throw Error("Archive extension exceeds budget");
+    if (communities !== -1) {
+      const extraLinks = await bootstrap(profiles,legends,fs.createReadStream(process.argv[communities+1]),
+        {identities,budget:240000,encode:archiveRow,communities:true});
+      if (!extraLinks.length) throw Error("No rooted community links");
+      archive.push(...extraLinks.map(archiveRow));
+      profiles.push(...extraLinks);
+      console.log("Community links",extraLinks.length);
+    }
+    const bytes=archiveSize();
     const restored=unpackGraph({profiles:[],archive}).profiles;
-    if (bytes>240000 || JSON.stringify(restored)!==JSON.stringify(profiles.slice(-archive.length)))
+    if (bytes>(communities === -1 ? 240000 : 480000) || JSON.stringify(restored)!==JSON.stringify(profiles.slice(-archive.length)))
       throw Error("Archive exceeds budget or failed round-trip verification");
-    console.log("Extended archive by",additions.length,"links to",archive.length,"in",bytes,"bytes");
+    console.log("Extended archive by",archive.length-extra.length,"links to",archive.length,"in",bytes,"bytes");
   }
 }
 fs.mkdirSync("dist", { recursive: true });

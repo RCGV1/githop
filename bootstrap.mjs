@@ -39,7 +39,7 @@ export function archiveEvidence(event) {
 // Retain one artifact per pair, preferring merges and then newer evidence.
 // Drop handles associated with conflicting numeric IDs in the input.
 export async function bootstrap(profiles,legends,input,{
-  budget=240000, encode=profile=>profile, identities=new Map()
+  budget=240000, encode=profile=>profile, identities=new Map(), communities=false
 }={}) {
   const candidates = new Map();
   let skipped=0;
@@ -78,6 +78,14 @@ export async function bootstrap(profiles,legends,input,{
     rows.push({key,a,b,item});
     for (const id of [a,b]) degree.set(id,(degree.get(id) ?? 0)+1);
   }
+  // Only count public artifacts. The project owner is a ranking signal,
+  // never an edge or an assumption of organization membership.
+  const coverage = new Map();
+  function record(edge) {
+    const org = edge[4]?.match(/^([\w-]+)\/[\w.-]+\/(?:pull|issues)\/\d+/)?.[1];
+    if (org) coverage.set(lower(org),(coverage.get(lower(org)) ?? 0)+1);
+  }
+  if (communities) for (const profile of profiles) for (const edge of profile.edges) record(edge);
   const result = [];
   let remaining = budget-1;
   for (let wave=0;wave<2;wave++) {
@@ -91,11 +99,24 @@ export async function bootstrap(profiles,legends,input,{
     leads.sort((x,y)=>x.tag-y.tag || y.degree-x.degree ||
       Number(y.item.edge[2]==="Reviews")-Number(x.item.edge[2]==="Reviews") ||
       (x.key < y.key ? -1 : 1));
+    if (communities) {
+      // Keep the best collaborator first inside each organization, then
+      // interleave organizations by existing coverage. Stable sort preserves
+      // the original degree, merge and pair ordering at equal priority.
+      const positions = new Map(coverage);
+      for (const lead of leads) {
+        const org = lower(lead.item.edge[4].split("/")[0]);
+        lead.position = positions.get(org) ?? 0;
+        positions.set(org,lead.position+1);
+      }
+      leads.sort((x,y)=>x.tag-y.tag || x.position-y.position);
+    }
     for (const {fresh,tag,item} of leads) {
       if (roots.has(fresh)) continue;
       const profile = {a:item.edge[1],offline:item.source,groups:[],edges:[item.edge]};
       const size = Buffer.byteLength(JSON.stringify(encode(profile)))+1;
       if (remaining-size < (wave===0 ? Math.floor(budget/4) : 0)) break;
+      if (communities) record(item.edge);
       roots.set(fresh,tag);
       remaining-=size;
       result.push(profile);
