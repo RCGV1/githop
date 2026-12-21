@@ -161,7 +161,7 @@ test("Followers are directed and filtered searches share cached responses", asyn
       .visitor,
     null,
   );
-  assert.equal(count, 2);
+  assert.equal(count, 3); // Two directed lists, one shared organization page.
 });
 test("An interrupted import keeps valid evidence with a partial indicator", async () => {
   const api = createDiscovery({
@@ -676,4 +676,82 @@ test("An isolated author can cross a second verified issue without increasing th
     assert.equal(calls.length,6);
     assert.ok(!calls.some(url => url.includes("/events/")));
   }
+});
+
+function unavailableSearch() {
+  return Response.json({errors:[{resource:"Search",field:"q",code:"invalid",
+    message:"The listed users cannot be searched either because the users do not exist or you do not have permission to view the users."}]},{status:422});
+}
+
+test("An unsearchable account still gets an events check and a partial miss can recover",async()=>{
+  const calls=[];
+  let available=false;
+  const run=create(createDiscovery({request:async url=>{
+    calls.push(new URL(url).pathname);
+    if(url.includes("/search/issues")) return available ? json({items:[issue("legend")]}) : unavailableSearch();
+    return json([]);
+  }}));
+  const first=await run({...search,b:"legend"});
+  assert.equal(first.paths.legend,null);
+  assert.ok(first.partial && first.limitedSearch);
+  assert.deepEqual(calls,["/users/visitor/followers","/users/visitor/orgs","/search/issues","/users/visitor/events/public"]);
+  available=true;
+  const next=await run({...search,b:"legend"});
+  assert.equal(next.paths.legend.length,1);
+  assert.equal(next.partial,undefined);
+  assert.equal(calls.length,5);
+});
+
+test("A rejected collaborator query leaves other valid bridges available",async()=>{
+  const run=create(createDiscovery({request:async url=>{
+    const q=new URL(url).searchParams.get("q");
+    if (!q) return json([]);
+    if(q.startsWith("commenter:visitor "))return json({items:[issue("first"),issue("second",2)]});
+    if(q.startsWith("commenter:first "))return unavailableSearch();
+    if(q.startsWith("commenter:second "))return json({items:[issue("legend",3)]});
+    assert.fail("unexpected additional query");
+  }}));
+  const result=await run({...search,b:"legend"});
+  assert.deepEqual(result.paths.legend.map(e=>e.to),["second","legend"]);
+  assert.ok(result.limitedSearch && result.partial);
+});
+
+test("Unrelated validation errors remain errors",async()=>{
+  const api=createDiscovery({request:async ()=>Response.json({errors:[
+    {resource:"Search",field:"q",code:"invalid",message:"Invalid syntax"}
+  ]},{status:422})});
+  await assert.rejects(api.comments("visitor"),{code:"offline"});
+});
+
+test("A destination can follow a bridge even when GitHub cannot search its discussions",async()=>{
+  const calls=[];
+  const api=createDiscovery({request:async url=>{
+    const path=new URL(url).pathname;
+    calls.push(path);
+    if(path==="/users/end/following")return json([human("bridge")]);
+    if(path==="/search/issues")return unavailableSearch();
+    return json([]);
+  }});
+  const base=[{a:"legend",groups:[],edges:[["legend","bridge","Social","@bridge follows @legend","bridge?tab=following"]]}];
+  const run=browserRoutes({base,legends:[["legend"]],api});
+  const result=await run({a:"legend",b:"end",enabled:modes});
+  assert.deepEqual(result.paths.end.map(e=>e.to),["bridge","end"]);
+  assert.equal(result.limitedSearch,true);
+  assert.deepEqual(calls,["/users/end/following","/users/end/orgs","/search/issues","/users/end/events/public"]);
+  const reversed=await run({a:"end",b:"legend",enabled:["Social"]});
+  assert.equal(reversed.paths.legend,null);
+  assert.deepEqual(calls.slice(4),["/users/end/followers"]);
+});
+
+test("A private discussion search can still connect through a public organization",async()=>{
+  const api=createDiscovery({request:async url=>{
+    if(url.includes("/orgs?"))return json([{login:"team"}]);
+    if(url.includes("/search/issues"))return unavailableSearch();
+    return json([]);
+  }});
+  const base=[{a:"legend",edges:[],groups:[["Orgs","team","orgs/team/people"]]}];
+  const run=browserRoutes({base,legends:[["legend"]],api});
+  const result=await run({...search,b:"legend"});
+  assert.equal(result.paths.legend[0].m,"Orgs");
+  assert.ok(result.partial && result.limitedSearch);
 });

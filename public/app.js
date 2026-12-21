@@ -515,7 +515,9 @@ function show(path, guess, switching = false) {
   refreshLegends();
   if (!path) {
     showForm();
-    const hint = data.noPublicOrgs
+    const hint = data.limitedSearch
+      ? "GitHub couldn’t search some discussions. Activity may be private. We didn’t find a route in the public data available."
+      : data.noPublicOrgs
       ? "We didn’t find a public route yet. Try someone you’ve worked with, or pick another developer below."
       : "Try a teammate or pick another developer below. A new pull request could open your next path.";
     const status = $("status");
@@ -553,7 +555,9 @@ function show(path, guess, switching = false) {
     hops(path.length) +
     "</em> to " + esc(display(target)) + "</h2>" +
     (message ? "<p>" + message + "</p>" : "") +
-    (data.partial
+    (data.limitedSearch
+      ? "<p>GitHub couldn’t search some discussions. This route uses the public evidence available.</p>"
+      : data.partial
       ? "<p>GitHub returned only part of the activity.</p>"
       : "") +
     '<div class="resultActions">' +

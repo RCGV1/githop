@@ -133,7 +133,16 @@ export function createDiscovery({
       await cache?.set("pause", { until: blocked });
       if (!r.ok) throw limited();
     }
-    if (r.status === 404 && path.includes("/followers?"))
+    // A real account can be absent from GitHub's discussion search.
+    // Reject the cache load so the empty result never becomes evidence.
+    if (r.status === 422 && path.startsWith("search/issues?")) {
+      const details = await r.json().catch(() => null);
+      if (Array.isArray(details?.errors) && details.errors.some(e =>
+        e?.resource === "Search" && e.field === "q" && e.code === "invalid" &&
+        /users cannot be searched/i.test(e.message)))
+        throw new ServiceError("GitHub couldn’t search this account’s discussions.", "unsearchable");
+    }
+    if (r.status === 404 && (path.includes("/followers?") || path.includes("/following?")))
       throw new ServiceError("Account unavailable.", "missing");
     if (!r.ok)
       throw new ServiceError(
@@ -252,7 +261,7 @@ export function createDiscovery({
     });
   }
   async function cachedEndpoint(id) {
-    const entries = ["profile","updated","comments","code2","first","last"].map(k=>k+"/"+key(id));
+    const entries = ["profile","updated","comments","code2","first","last","orgs"].map(k=>k+"/"+key(id));
     const missing = entries.filter(k=>!memory.has(k));
     const stored = cache?.getMany ? await cache.getMany(missing)
       : await Promise.all(missing.map(k=>cache?.get(k)));
@@ -266,13 +275,29 @@ export function createDiscovery({
     }
     return {a:id,edges,groups};
   }
-  function social(id) {
+  async function organizations(id) {
+    const groups = (await get("users/" + id + "/orgs?per_page=100"))
+      .filter((o) => typeof o.login === "string" && user.test(o.login))
+      .map((o) => orgGroup(o.login));
+    return {groups};
+  }
+  async function social(id, atStart = true) {
     check(id);
-    return queue("profile/" + key(id), async () => {
+    const profileKey = "profile/" + key(id);
+    const orgKey = "orgs/" + key(id);
+    if (!atStart) {
+      // A destination's followers point away from the destination. Only
+      // its organization memberships can be reused from a source lookup.
+      const edges = await boundary(id, false);
+      const source = memory.get(profileKey) ?? await cache?.get(profileKey);
+      const {groups} = source?.until > now() && source.value
+        ? source.value : await queue(orgKey, () => organizations(id));
+      return {a:id,groups,edges};
+    }
+    return queue(profileKey, async () => {
       const edges = await followers(id);
-      const groups = (await get("users/" + id + "/orgs?per_page=100"))
-        .filter((o) => typeof o.login === "string" && user.test(o.login))
-        .map((o) => orgGroup(o.login));
+      const orgs = memory.get(orgKey) ?? await cache?.get(orgKey);
+      const {groups} = orgs?.until > now() && orgs.value ? orgs.value : await organizations(id);
       return { a: id, groups, edges, followersChecked: now() };
     });
   }

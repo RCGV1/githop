@@ -119,6 +119,20 @@ export function browserRoutes({ base, legends, api }) {
     };
     const needsComments = active.some((m) => m === "Issues" || m === "PRs");
     let problem, finalGraph, firstWork, useEventSlot = false;
+    let limitedSearch = false;
+    // Skip just the rejected discussion lookup. Keep checking independent
+    // public evidence, and never reuse the result as a complete miss.
+    async function optionalSearch(request, fallback) {
+      try { return await request; }
+      catch (err) {
+        if (err.code !== "unsearchable") throw err;
+        limitedSearch = true;
+        return fallback;
+      }
+    }
+    const comments = (...args) => optionalSearch(api.comments(...args), []);
+    const sampleWork = (...args) => optionalSearch(api.commentSample(...args),
+      {edges:[],threads:[],authored:[],full:false});
     function calculate() {
       const find = search(profiles.length ? [...base, ...profiles] : base, a, active);
       finalGraph = find;
@@ -168,7 +182,7 @@ export function browserRoutes({ base, legends, api }) {
             if(profile.edges.length)precomputed=calculate();
           }
           if(needsComments && precomputed.paths[b].length>1){
-            profile.edges.push(...await api.comments(thin));
+            profile.edges.push(...await comments(thin));
             ensure();
             precomputed=calculate();
           }
@@ -184,14 +198,14 @@ export function browserRoutes({ base, legends, api }) {
       const profile = { a: id, groups: [], edges: [] };
       profiles.push(profile);
       try {
-        const social = await api.social(id);
+        const social = await api.social(id, id.toLowerCase() === source);
         profile.edges.push(...social.edges);
         profile.groups.push(...social.groups);
         ensure();
         if (needsComments) {
           const sample = api.commentSample
-            ? await api.commentSample(id, "updated", id === live[0])
-            : {edges:await api.comments(id), threads:[]};
+            ? await sampleWork(id, "updated", id === live[0])
+            : {edges:await comments(id), threads:[]};
           if (id === live[0]) firstWork = sample;
           profile.edges.push(...sample.edges);
           threads.push(...sample.threads);
@@ -299,7 +313,7 @@ export function browserRoutes({ base, legends, api }) {
         ensure();
         progress("Checking shared work through @" + id + "…");
         try {
-          const edges = await api.comments(id, "comments");
+          const edges = await comments(id, "comments");
           ensure();
           profiles.push({ a: id, edges, groups: [] });
           result = calculate();
@@ -320,10 +334,10 @@ export function browserRoutes({ base, legends, api }) {
         progress("Checking for a path through followers…");
         try {
           rankedFollowers = followers.length > 1;
-          const id = await api.pickFollower(followers, current);
+          const id = await optionalSearch(api.pickFollower(followers, current), followers[0]);
           ensure();
           if (id && followers.includes(id)) {
-            const edges = await api.comments(id);
+            const edges = await comments(id);
             ensure();
             profiles.push({a:id, edges, groups:[]});
             remaining--;
@@ -334,7 +348,7 @@ export function browserRoutes({ base, legends, api }) {
               if (contact) {
                 progress("Checking shared work through @" + contact + "…");
                 remaining--;
-                const extra = await api.comments(contact, "comments");
+                const extra = await comments(contact, "comments");
                 ensure();
                 profiles.push({a:contact, edges:extra, groups:[]});
                 result = calculate();
@@ -365,7 +379,7 @@ export function browserRoutes({ base, legends, api }) {
             ensure();
             progress("Checking older issues and pull requests…");
             remaining--;
-            candidates = (await api.authored(live[0])).filter(usable);
+            candidates = (await optionalSearch(api.authored(live[0]), [])).filter(usable);
             ensure();
           }
         }
@@ -374,7 +388,7 @@ export function browserRoutes({ base, legends, api }) {
         const score = t => Math.min(3, counts.get(t.owner)) + Number(t.mode === "PRs") +
           Number(t.merged) + Math.log2(1 + Math.min(30,t.count));
         async function expandRespondent(contact, previous) {
-          const probe = await api.commentSample(contact,"comments",true);
+          const probe = await sampleWork(contact,"comments",true);
           ensure();
           if (probe.edges.length) {
             profiles.push({a:contact,edges:probe.edges,groups:[]});
@@ -387,7 +401,7 @@ export function browserRoutes({ base, legends, api }) {
           const peer = collaborators(probe.edges,contact).find(id =>
             !profiles.some(p => p.a.toLowerCase() === id.toLowerCase()));
           if (next) return api.participants(next,next.merged && active.includes("Reviews"));
-          if (peer) return api.comments(peer,"comments");
+          if (peer) return comments(peer,"comments");
           if (api.boundary) return api.boundary(contact,live[0].toLowerCase() === source);
         }
         const best = merger ?? candidates.sort((x,y) => score(y)-score(x))[0];
@@ -413,7 +427,7 @@ export function browserRoutes({ base, legends, api }) {
             } else {
               // A self-merge or unavailable reviewer supplied no evidence.
               const contact = neighbors[0][1];
-              const work = await api.comments(contact,"comments");
+              const work = await comments(contact,"comments");
               ensure();
               profiles.push({a:contact,edges:work,groups:[]});
             }
@@ -428,7 +442,7 @@ export function browserRoutes({ base, legends, api }) {
               const contact = collaborators(edges,best.owner).find(id =>
                 !profiles.some(p => p.a.toLowerCase() === id.toLowerCase()));
               if (contact && useEventSlot) extra = await expandRespondent(contact,best.path);
-              else if (contact) extra = await api.comments(contact,"comments");
+              else if (contact) extra = await comments(contact,"comments");
             }
             ensure();
             if (extra?.length) {
@@ -468,7 +482,7 @@ export function browserRoutes({ base, legends, api }) {
     // Bridge discovery can run multiple searches. Only score awards once.
     if (b) {
       const options = new Map();
-      const collect = isLegend && !problem ? (id, paths) => options.set(id, paths) : undefined;
+      const collect = isLegend && !problem && !limitedSearch ? (id, paths) => options.set(id, paths) : undefined;
       result.progress = finalGraph.progress([...featured.values()], collect);
       if (collect && current()) {
         const distances = Object.fromEntries([...options].map(([id, paths]) => [id, paths[0].length]));
@@ -558,11 +572,12 @@ export function browserRoutes({ base, legends, api }) {
     // For a featured destination the only live endpoint is the source.
     // An exhausted search that reached no legend used the same fallback
     // candidates for all of them. A partial result must never suppress a retry.
-    if (isLegend && !problem && current() && ready && !ready.options.size && !reached(result)) {
+    if (isLegend && !problem && !limitedSearch && current() && ready && !ready.options.size && !reached(result)) {
       ready.emptyUntil = Date.now() + 60000;
       ready.noPublicOrgs = result.noPublicOrgs;
     }
-    if (problem) result.partial = true;
+    if (limitedSearch) result.limitedSearch = true;
+    if (problem || limitedSearch) result.partial = true;
     return result;
   };
 }
