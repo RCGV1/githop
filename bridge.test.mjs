@@ -33,6 +33,8 @@ async function scenario(seed, reverse, kind) {
     if (pathname === "/search/issues") {
       const id = searchParams.get("q").split(" ")[0].split(":")[1];
       if (id === visitor) return Response.json({items});
+      if (id === "frequent" && kind === "detour")
+        return Response.json({items:[issue("distant","other/code",50)]});
       if (id === "peer" && ["single","repeated","self"].includes(kind))
         return Response.json({items:[issue("anchor","other/code",20)]});
       return Response.json({items:[]});
@@ -48,17 +50,28 @@ async function scenario(seed, reverse, kind) {
   const base = [{a:"anchor",groups:[],edges:[
     ["anchor","legend","Issues","Commented on other/code/issues/42","other/code/issues/42"],
   ]}];
+  if (kind === "detour") {
+    const chain = ["distant","third","fourth","fifth","anchor"];
+    chain.slice(1).forEach((to,i)=>base.push({a:chain[i],offline:"2024-01-01T00",groups:[],
+      edges:[[chain[i],to,"Issues","Commented on other/code/issues/"+(60+i),"other/code/issues/"+(60+i)]]}));
+  }
   const run = browserRoutes({base,legends:[["legend"]],api});
   const [a,b] = reverse ? ["legend",visitor] : [visitor,"legend"];
   const {paths} = await run({a,b,enabled:modes});
   assert.ok(calls.length <= 7);
-  const bridge = ["valid","backwards"].includes(kind);
+  const bridge = ["valid","backwards","detour"].includes(kind);
   assert.deepEqual(calls.filter(path => path.startsWith("/users/"+reviewer+"/")),
     bridge ? ["/users/"+reviewer+(reverse ? "/following" : "/followers")] : []);
   if (["backwards","bot"].includes(kind)) return assert.equal(paths[b],null);
   const chain = [visitor,bridge ? reviewer : "peer","anchor","legend"];
   if (reverse) chain.reverse();
   assert.deepEqual(paths[b].map(step => step.to),chain.slice(1));
+  if (kind === "detour") {
+    const before = calls.length;
+    const warm = await run({a,b,enabled:modes});
+    assert.deepEqual(warm.paths[b].map(step=>step.to),chain.slice(1));
+    assert.equal(calls.length,before);
+  }
   if (bridge) assert.deepEqual(paths[b].map(step => step.m),
     reverse ? ["Issues","Social","Reviews"] : ["Reviews","Social","Issues"]);
 }
@@ -71,3 +84,7 @@ for (const reverse of [false,true]) {
     }
   });
 }
+
+test("A long route through the first collaborator still allows a shorter merge bridge",async()=>{
+  for (const reverse of [false,true]) await scenario(3,reverse,"detour");
+});

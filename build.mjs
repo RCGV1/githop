@@ -3,13 +3,33 @@ import { modes, search } from "./graph.mjs";
 import { readSnapshot } from "./snapshot.mjs";
 import { legends } from "./data.mjs";
 import {reachIndex} from "./server/reach.mjs";
+import { archiveRow, unpackGraph } from "./public/archive.js";
 const profiles = readSnapshot();
+const extend = process.argv.indexOf("--extend");
+let archive;
+if (extend !== -1 && (!process.argv.includes("--bootstrap") || !process.argv[extend+1]))
+  throw Error("Use --bootstrap --extend additional.jsonl with seed events on stdin");
 if (process.argv.includes("--bootstrap")) {
   const { bootstrap } = await import("./bootstrap.mjs");
-  const extra = await bootstrap(profiles,legends,process.stdin);
+  const identities=new Map();
+  const extra = await bootstrap(profiles,legends,process.stdin,{identities});
   if (!extra.length) throw Error("No new rooted links in archive input");
   profiles.push(...extra);
   console.log("Additional archive links",extra.length);
+  if (extend !== -1) {
+    archive=extra.map(archiveRow);
+    const budget=240000-Buffer.byteLength(JSON.stringify(archive))-12;
+    const additions=await bootstrap(profiles,legends,fs.createReadStream(process.argv[extend+1]),
+      {identities,budget,encode:archiveRow});
+    if (!additions.length) throw Error("Archive extension has no usable links or space");
+    archive.push(...additions.map(archiveRow));
+    profiles.push(...additions);
+    const bytes=Buffer.byteLength(JSON.stringify({archive}));
+    const restored=unpackGraph({profiles:[],archive}).profiles;
+    if (bytes>240000 || JSON.stringify(restored)!==JSON.stringify(profiles.slice(-archive.length)))
+      throw Error("Archive exceeds budget or failed round-trip verification");
+    console.log("Extended archive by",additions.length,"links to",archive.length,"in",bytes,"bytes");
+  }
 }
 fs.mkdirSync("dist", { recursive: true });
 fs.writeFileSync("dist/reach.json",JSON.stringify(reachIndex(profiles,legends)));
@@ -30,7 +50,7 @@ for (const [id] of legends) {
     JSON.stringify({ a: id, paths, alternatives, progress: find.progress(legends.map(([login]) => login)) }),
   );
 }
-fs.writeFileSync("dist/site/graph.json", JSON.stringify({ profiles, legends }));
+fs.writeFileSync("dist/site/graph.json", JSON.stringify({ profiles:archive ? profiles.slice(0,-archive.length) : profiles, legends, archive }));
 fs.writeFileSync("dist/site/legends", JSON.stringify({ legends, modes }));
 if(fs.existsSync("people.json"))fs.copyFileSync("people.json", "dist/site/people");
 else fs.writeFileSync("dist/site/people","{}");

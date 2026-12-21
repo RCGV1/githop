@@ -1,3 +1,4 @@
+import { unpackGraph } from "./public/archive.js";
 // Offline benchmark. Read a public GH Archive hour on stdin and print aggregates only.
 import fs from "node:fs";
 import { join } from "node:path";
@@ -18,7 +19,7 @@ const loadControl = file => import(pathToFileURL(join(control,file)));
 const discovery = control ? (await loadControl("discovery.js")).createDiscovery : createDiscovery;
 const routes = control ? (await loadControl("routes.js")).browserRoutes : browserRoutes;
 
-const { profiles, legends } = JSON.parse(fs.readFileSync("dist/site/graph.json"));
+const { profiles, legends } = unpackGraph(JSON.parse(fs.readFileSync("dist/site/graph.json")));
 const base = profiles.filter(p => !p.offline && !p.sharedHop);
 assert.ok(base.length, "Build with a public snapshot first");
 const lower = id => id.toLowerCase();
@@ -260,7 +261,7 @@ console.log({...totals,byGaps,missedByArchiveDepth:missed,afterMissedByArchiveDe
 // Compare packaged layers on one fixed cohort. Supply the graph built
 // before the import and use a different period for the replay stream.
 if (process.env.REPLAY_PRIOR_GRAPH) {
-  const prior = JSON.parse(fs.readFileSync(process.env.REPLAY_PRIOR_GRAPH));
+  const prior = unpackGraph(JSON.parse(fs.readFileSync(process.env.REPLAY_PRIOR_GRAPH)));
   const shared = process.env.REPLAY_FEED ? JSON.parse(fs.readFileSync(process.env.REPLAY_FEED)) : [];
   const layer = rows => rows.filter(p=>p.offline || p.sharedHop).concat(shared);
   const first = layer(prior.profiles), second = layer(profiles);

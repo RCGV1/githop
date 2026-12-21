@@ -59,3 +59,37 @@ test("A badly truncated batch fails without printing the raw input",async()=>{
   const rows=Array(26).fill('{"type":"IssueCommentEvent","body":"discarded"\n');
   await assert.rejects(bootstrap([],[],Readable.from(rows)),{message:"Too many malformed archive records"});
 });
+
+import {archiveRow,unpackGraph} from "./public/archive.js";
+test("Extended snapshots preserve the seed and restore distinct merges, issues and PR replies",()=>{
+  const seed=[{a:"root",groups:[],edges:[]}];
+  const graph={profiles:seed,legends:[["root"]]};
+  assert.equal(unpackGraph(graph),graph);
+  const added=[
+    ["Issues","owner/pull/issues/7","#issuecomment-1"],
+    ["PRs","owner/repo/pull/8","#issuecomment-2"],
+    ["Reviews","owner/repo/pull/9",""]
+  ].map(([mode,path,suffix])=>({
+    a:"peer",offline:"2025-03-04T08",groups:[],
+    edges:[["author","peer",mode,(suffix?"Commented on ":"Merged ")+path,path+suffix]]
+  }));
+  const archive=added.map(archiveRow);
+  const restored=unpackGraph({...graph,archive});
+  assert.deepEqual(restored.profiles,[...seed,...added]);
+  assert.equal(graph.profiles.length,1);
+  assert.equal(restored.legends,graph.legends);
+});
+
+test("Extension rejects conflicting handles across batches and honors the residual byte allowance",async()=>{
+  const identities=new Map();
+  const root=[{a:"alice",edges:[],groups:[]}], legends=[["alice"]];
+  const input=rows=>Readable.from(rows.map(row=>JSON.stringify(row)+"\n"));
+  const seed=await bootstrap(root,legends,input([comment(alice,bob)]),{identities});
+  assert.equal(seed.length,1);
+  const rows=[comment(user("Bob",42),carol),
+    ...Array.from({length:40},(_,i)=>comment(alice,user("extra"+i,i+100)))];
+  const extra=await bootstrap([...root,...seed],legends,input(rows),{identities,budget:600,encode:archiveRow});
+  assert.ok(extra.length>0);
+  assert.ok(!extra.some(p=>p.a==="carol"));
+  assert.ok(Buffer.byteLength(JSON.stringify(extra.map(archiveRow)))<=600);
+});

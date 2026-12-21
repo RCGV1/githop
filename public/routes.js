@@ -193,7 +193,19 @@ export function browserRoutes({ base, legends, api }) {
       localWork.push(...await api.cachedWork());
       ensure();
       if (localWork.length) {
-        const joined = calculate();
+        let joined = calculate();
+        // Work samples omit directed follows. Restore the cached boundary
+        // of a merge partner before accepting a longer route on reload.
+        if (joined.paths[b]?.length >= detourHops && api.cachedEndpoint && active.includes("Social")) {
+          const endpoint = live[0].toLowerCase();
+          const review = localWork.flatMap(p=>p.edges).find(([author,,mode]) =>
+            mode === "Reviews" && author.toLowerCase() === endpoint);
+          if (review) {
+            localWork.push(await api.cachedEndpoint(review[1]));
+            ensure();
+            joined = calculate();
+          }
+        }
         // A cache match can shorten a shared chain. Do not let a long
         // cache-only match suppress normal endpoint discovery.
         if (joined.paths[b] && (precomputed?.paths[b] || joined.paths[b].length < detourHops))
@@ -210,8 +222,8 @@ export function browserRoutes({ base, legends, api }) {
         }
         if(profiles.length)precomputed=calculate();
       }
-      // One thin endpoint at most. A cold check reads one correctly
-      // directed social page and one discussion page, with no fan-out.
+      // One archive endpoint at most. On a long detour, a combined
+      // discussion search can also supply a specific artifact to verify.
       const thin=live.find(id=>archive.has(id.toLowerCase()) && neighbor.get(id.toLowerCase()));
       if(thin && precomputed.paths[b].length>=3 && api.boundary){
         const atStart=thin.toLowerCase()===source;
@@ -226,9 +238,33 @@ export function browserRoutes({ base, legends, api }) {
             if(profile.edges.length)precomputed=calculate();
           }
           if(needsComments && precomputed.paths[b].length>1){
-            profile.edges.push(...await comments(thin));
+            const sample = api.commentSample && precomputed.paths[b].length >= 5
+              ? await sampleWork(thin,"updated",true)
+              : {edges:await comments(thin)};
             ensure();
+            profile.edges.push(...sample.edges);
             precomputed=calculate();
+            if (precomputed.paths[b].length >= 5 && api.participants && !sample.full) {
+              const lead = sample.authored?.filter(t => active.includes(t.mode) ||
+                (t.merged && active.includes("Reviews")))
+                .sort((x,y) => Number(y.merged)-Number(x.merged) || y.count-x.count)[0];
+              if (lead) {
+                ensure();
+                const edges = await api.participants(lead,lead.merged && active.includes("Reviews"));
+                ensure();
+                profile.edges.push(...edges);
+                precomputed=calculate();
+              } else if (precomputed.paths[b].length >= detourHops) {
+                const [peer] = collaborators(sample.edges,thin);
+                if (peer) {
+                  ensure();
+                  const edges = await comments(peer,"comments");
+                  ensure();
+                  profiles.push({a:peer,edges,groups:[]});
+                  precomputed=calculate();
+                }
+              }
+            }
           }
         } catch(err) {
           if(err.code==="cancel")throw err;
@@ -372,6 +408,7 @@ export function browserRoutes({ base, legends, api }) {
           merger = mergerCandidate(firstWork,live[0],choices[0],id);
           if (merger) break;
         }
+        if (reached(result)) break;
         remaining--;
         seen.add(id.toLowerCase());
         ensure();
@@ -384,7 +421,8 @@ export function browserRoutes({ base, legends, api }) {
           ensure();
           profiles.push({ a: id, edges, groups: [] });
           result = calculate();
-          if (reached(result)) break;
+          // On a long route allow only the reserved merge shortcut above.
+          if (reached(result) && (!b || result.paths[b].length < detourHops)) break;
         } catch (err) {
           problem = err;
           break;
@@ -433,7 +471,7 @@ export function browserRoutes({ base, legends, api }) {
     if (!rankedFollowers) remaining++;
     // Use only spare reads from the three-call fallback ceiling. An exhausted
     // collaborator search can still inspect a thread instead of ranking followers.
-    if (b && !problem && !reached(result) && needsComments && api.participants) {
+    if (b && !problem && (merger || !reached(result)) && needsComments && api.participants) {
       try {
         const usable = t => active.includes(t.mode) || (t.merged && active.includes("Reviews"));
         let candidates = threads.filter(usable);
@@ -495,7 +533,7 @@ export function browserRoutes({ base, legends, api }) {
             profiles.push({a:best.owner,edges,groups:[]});
             result = calculate();
           }
-          if (merger && remaining >= 2 && !reached(result)) {
+          if (merger && remaining >= 2 && (!reached(result) || result.paths[b].length >= detourHops)) {
             ensure();
             const reviewer = edges[0]?.[1];
             if (reviewer) {

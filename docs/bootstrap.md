@@ -30,3 +30,31 @@ gzip -dc evaluation*.json.gz | REPLAY_FULL=1 REPLAY_PRIOR_GRAPH=.private/prior.j
 The `packaged` totals compare current browser logic with and without the added archive layer. The evaluation cohort is selected from people outside the curated base whose path is possible using the evaluation hours. Results include accounts already covered by archival layers. Adjacent hours can include the same contributors, so these numbers cannot predict production success.
 
 The local trial used seed hours 2023-06-14-10, 2025-04-24-13 and 2025-04-24-14 UTC. The separate evaluation hours were 2023-06-14-11 and 2025-04-24-15 UTC. After excluding previously sampled accounts and selected project owners, the same 540 accounts produced 365 hits before and 399 after. Seven previously successful searches returned a longer route, three got shorter, and none lost connectivity. The browser stopped on an earlier usable route in some cases. Simulated GitHub reads fell from 2,656 to 2,470. Replaying another snapshot or a different set of exclusions will give different totals.
+
+## Extend an existing selection
+
+Use the original curated snapshot and run both batches together. Keep the seed files in their original order. The second batch can reach people through the seed links. It cannot displace the original selections. A handle with a conflicting actor ID in the extension is excluded from new links. The 100,000-pair limit applies separately to each batch.
+
+```sh
+set -eo pipefail
+umask 077
+mkdir -p .private
+extension=$(mktemp .private/extension.XXXXXX)
+trap 'rm -f "$extension"' EXIT
+gzip -dc extension*.json.gz > "$extension"
+gzip -dc seed*.json.gz | node build.mjs --bootstrap --extend "$extension"
+```
+
+The expanded release used the three seed hours above and these additional UTC hours in order.
+
+- 2020-11-12-17
+- 2022-04-01-14
+- 2022-10-17-16
+- 2024-03-19-16
+- 2024-05-09-15
+- 2024-09-20-9
+- 2025-02-19-18
+
+The build stores the UTC hour, two handles and relative artifact URL for each link. It restores and compares every profile before writing the site. Both batches together must fit in 240,000 bytes. The 692 seed links and 2,091 additions used 239,967 bytes. The SHA-256 of the serialized archive array was `84e39f019170afe4287f823fef0d0b4834132a726923f49b354cc78c6d1ae2a4`.
+
+Before the final merge shortcut and reload fixes, four disjoint historical cohorts included 3,033 accounts with known routes to Linus. With the shared feed held fixed, the seed build found 2,165 routes. The extended build with the extra shortcut check found 2,635. Of the previous matches, 43 became shorter and 39 became longer. Simulated browser reads fell from 14,229 to 13,481 overall and increased for 139 accounts. This comparison measures both the routing and data changes. It does not estimate the live success rate.

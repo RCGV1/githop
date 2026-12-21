@@ -1,3 +1,4 @@
+import { unpackGraph } from "./public/archive.js";
 // Offline only. Simulate a shared feed from an earlier, disjoint archive hour.
 // Stream events, discard bodies, and keep just evidence near the packaged graph.
 import { createInterface } from "node:readline";
@@ -5,7 +6,7 @@ import fs from "node:fs";
 import { verifiedDiscussions } from "./server/growth.mjs";
 import { validLogin } from "./public/discovery.js";
 
-const {profiles} = JSON.parse(fs.readFileSync("dist/site/graph.json"));
+const {profiles} = unpackGraph(JSON.parse(fs.readFileSync("dist/site/graph.json")));
 const lower = name => name.toLowerCase();
 const skip = new Set((process.env.SKIP_OWNERS ?? "").toLowerCase().split(","));
 const known = new Set();

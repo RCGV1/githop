@@ -123,3 +123,25 @@ test("Repeated missed leads are prioritized locally without sending outcome or c
   suggestProject(["other"],true);
   assert.equal(callbacks.length,0);
 });
+
+test("One authored issue can shorten a five-hop archive hit without discarding the fallback", async()=>{
+  const names=["alice","peer","one","two","three","bob"];
+  const base=[{a:"alice",offline:true,groups:[],edges:names.slice(1).map((n,i)=>edge(names[i],n))}];
+  for(const available of [true,false]){
+    let calls=0;
+    const api=createDiscovery({request:async url=>{
+      calls++;
+      if(url.includes("/followers?"))return Response.json([]);
+      if(url.includes("/search/issues?"))return Response.json({items:[
+        {user:person("alice"),html_url:"https://github.com/team/repo/issues/2",comments:1}]});
+      if(!available)return new Response(null,{status:429});
+      return Response.json([{user:person("bob"),id:82,
+        issue_url:"https://api.github.com/repos/team/repo/issues/2",
+        html_url:"https://github.com/team/repo/issues/2#issuecomment-82"}]);
+    }});
+    const result=await runWith(api,base,[["bob"]])(query);
+    assert.equal(result.paths.bob.length,available?1:5);
+    assert.equal(calls,3);
+    assert.equal(!!result.partial,!available);
+  }
+});

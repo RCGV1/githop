@@ -38,8 +38,10 @@ export function archiveEvidence(event) {
 
 // Retain one artifact per pair, preferring merges and then newer evidence.
 // Drop handles associated with conflicting numeric IDs in the input.
-export async function bootstrap(profiles,legends,input) {
-  const candidates = new Map(), identities = new Map();
+export async function bootstrap(profiles,legends,input,{
+  budget=240000, encode=profile=>profile, identities=new Map()
+}={}) {
+  const candidates = new Map();
   let skipped=0;
   for await (const line of createInterface({input})) {
     if (!line.includes('"IssueCommentEvent"') && !line.includes('"PullRequestEvent"')) continue;
@@ -77,7 +79,7 @@ export async function bootstrap(profiles,legends,input) {
     for (const id of [a,b]) degree.set(id,(degree.get(id) ?? 0)+1);
   }
   const result = [];
-  let remaining = 239999;
+  let remaining = budget-1;
   for (let wave=0;wave<2;wave++) {
     const leads = [];
     for (const {key,a,b,item} of rows) {
@@ -92,8 +94,8 @@ export async function bootstrap(profiles,legends,input) {
     for (const {fresh,tag,item} of leads) {
       if (roots.has(fresh)) continue;
       const profile = {a:item.edge[1],offline:item.source,groups:[],edges:[item.edge]};
-      const size = Buffer.byteLength(JSON.stringify(profile))+1;
-      if (remaining-size < (wave===0 ? 60000 : 0)) break;
+      const size = Buffer.byteLength(JSON.stringify(encode(profile)))+1;
+      if (remaining-size < (wave===0 ? Math.floor(budget/4) : 0)) break;
       roots.set(fresh,tag);
       remaining-=size;
       result.push(profile);
