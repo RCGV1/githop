@@ -1,3 +1,4 @@
+import { shareLinks, pngExport } from "./share.js";
 import { comparison, routeKey, selectedPath } from "./compare.js";
 import { countPath, suggestProject } from "./board.js";
 import { awards, showCollection } from "./awards.js";
@@ -446,12 +447,6 @@ $("refresh").onclick = () => {
   sampleIndex = (sampleIndex + 1) % examples.length;
   sample();
 };
-function guessLink() {
-  const link = new URL(location.href);
-  link.searchParams.set("guess", "1");
-  return link.href;
-}
-
 function guessScreen(a) {
   const screen = document.createElement("section");
   screen.id = "guessScreen";
@@ -641,122 +636,149 @@ function share(path) {
   const challenge = "@" + data.a + " is " + hops(path.length) + " from " +
     display(target) + ". How close are you?\n" + location.origin + "/?" +
     new URLSearchParams({ b: target, beat: path.length });
-  const question = "How many GitHub hops from @" + data.a + " to " + display(target) + "?";
-  const caption = all.map(a => "@" + a).join(" → ") + "\n" +
-    hops(path.length) + " on GitHop\n" + url;
   const canCopy = window.ClipboardItem && navigator.clipboard?.write;
+  const native = !!navigator.share;
+  function icon(d) {
+    return '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="'+d+'"/></svg>';
+  }
+  const imageButton = canCopy ? '<button id="imageCopy" class="outline">'+icon("M8 8h12v13H8zM4 16H3V3h12v1")+'Copy image</button>' : '';
   dialog(
-    '<div class="shareSheet"><h2>Share</h2>' +
-    (path.length ? '<div class="shareModes"><button id="routeMode">Show the path</button>' +
+    '<div class="shareSheet"><h2>Share your route</h2>' +
+    (path.length ? '<div class="shareModes" role="group" aria-label="What friends see"><button id="routeMode">Show route</button>' +
       '<button id="guessMode">Let friends guess</button></div>' : "") +
     '<canvas id="preview" role="img" width="1200" height="630"></canvas>' +
-    '<div class="designs" aria-label="Card design" role="group">' +
-    ["Ticket","Transit"].map(name => '<button data-design="'+name+'">'+name+'</button>').join("") +
-    '</div>' +
+    '<div class="cardTools"><div class="designs" aria-label="Card design" role="group">' +
+    ["Ticket","Transit"].map(name => '<button data-design="'+name+'"><i aria-hidden="true"></i>'+name+'</button>').join("") +
+    '</div><button id="save" aria-label="Download PNG">'+icon("M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4")+'PNG</button></div>' +
     '<div class="shareRow">' +
-    (canCopy ? '<button class="primary" id="imageCopy">Copy image</button>' : '') +
-    '<button class="'+(canCopy ? 'outline' : 'primary')+'" id="link">Copy link</button>' +
-    (navigator.share ? '<button id="native" class="outline">Share…</button>' : '') +
-    '<a class="outline" id="save" title="Save image" aria-label="Save image">' +
-    '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg></a></div>' +
-    '<div class="shareFoot"><span>Save a PNG to post anywhere.</span><details><summary>More options</summary>' +
-    '<button id="postText">Copy text for X</button><button id="caption">Copy caption</button><button id="copy">Copy challenge</button>' +
-    '<button id="inviteMe">Invite a friend to reach @' + esc(data.a) + '</button></details></div></div>'
+    (native ? '<button id="native" class="primary">'+icon("M12 15V2m-5 5 5-5 5 5M5 10H3v11h18V10h-2")+'Share…</button>' : '') +
+    '<button class="'+(native?'outline':'primary')+'" id="link">'+icon("M10 13a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2")+'Copy link</button>' +
+    (native ? '' : imageButton) + '</div>' +
+    '<div class="shareFoot"><a id="postX" title="Open a draft with the link. Paste the copied image to include it." target="_blank" rel="noopener noreferrer">Post on X ↗</a>' +
+    (native ? imageButton : '') +
+    '<button id="moreShare" aria-expanded="false" aria-controls="extraShare">More ⋯</button></div>' +
+    '<div id="extraShare" hidden><button id="caption">Copy caption</button><button id="copy">Copy challenge</button>' +
+    '<button id="inviteMe">Invite a friend to reach @' + esc(data.a) + '</button></div>' +
+    '<div id="shareStatus" role="status"></div></div>'
   );
-  const preview = $("preview");
-  const secretUrl = guessLink();
-  const save = $("save");
-  let guessing = false, design = "Ticket";
-  const styles = $("content").querySelectorAll("[data-design]");
-  for (const button of styles) button.onclick = () => {
-    design = button.dataset.design;
-    if (canCopy) $("imageCopy").textContent = "Copy image";
-    draw();
-  };
-  const destination = () => guessing ? secretUrl : url;
-  const message = () => guessing ? question + "\n" + secretUrl : caption;
-  function draw() {
-    if (!preview.isConnected) return;
-    paintCard(preview, names, path.length, portraits, guessing,
-      Math.max(1, Math.round(preview.clientWidth * Math.max(2, devicePixelRatio))), design);
-    for (const button of styles) button.setAttribute("aria-pressed",button.dataset.design === design);
-    preview.setAttribute("aria-label", guessing ? question : hops(path.length) + " · " + all.join(" → "));
-    save.download = "GitHop-" + data.a + "-" + target + "-" + design + (guessing ? "-guess" : "") + ".png";
+  const preview = $("preview"), modal = $("modal"), save = $("save");
+  const status = $("shareStatus"), styles = $("content").querySelectorAll("[data-design]");
+  let guessing = false, design = "Ticket", links, timer, feedback, frame;
+  const active = () => preview.isConnected && modal.open;
+  const png = pngExport(canvas => paintCard(canvas, names, path.length, portraits, guessing, 2400, design));
+  function notice(text) {
+    clearTimeout(feedback);
+    status.textContent = text;
+    if (text) feedback = setTimeout(() => status.textContent = "", 2600);
   }
-  function select(mode) {
+  function draw() {
+    if (!active()) return;
+    paintCard(preview, names, path.length, portraits, guessing,
+      Math.max(1, Math.round(preview.clientWidth * Math.min(3, Math.max(2, devicePixelRatio)))), design);
+  }
+  function update() {
+    png.reset();
+    clearTimeout(timer);
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(draw);
+    timer = setTimeout(() => { if (active()) png.get().catch(() => png.reset()); }, 220);
+  }
+  function select(mode, style) {
     guessing = mode;
+    design = style;
+    notice("");
+    links = shareLinks(url, data.a, target, path.length, guessing);
+    $("postX").href = links.intent;
     if (path.length) {
       $("routeMode").setAttribute("aria-pressed", !mode);
       $("guessMode").setAttribute("aria-pressed", mode);
     }
-    $("copy").hidden = mode;
-    $("inviteMe").hidden = mode;
-    $("link").textContent = mode ? "Copy guess link" : "Copy link";
-    $("caption").textContent = "Copy caption";
-    $("postText").textContent = "Copy text for X";
-    if (canCopy) $("imageCopy").textContent = "Copy image";
-    draw();
+    for (const button of styles) button.setAttribute("aria-pressed",button.dataset.design === design);
+    $("copy").hidden = $("inviteMe").hidden = mode;
+    preview.setAttribute("aria-label", mode ? links.text : hops(path.length) + " · " + all.join(" → "));
+    update();
   }
   if (path.length) {
-    $("routeMode").onclick = () => select(false);
-    $("guessMode").onclick = () => select(true);
+    $("routeMode").onclick = () => select(false, design);
+    $("guessMode").onclick = () => select(true, design);
   }
-  function exportPNG() {
-    const canvas = document.createElement("canvas");
-    paintCard(canvas, names, path.length, portraits, guessing, 2400, design);
-    return canvas.toDataURL("image/png");
-  }
-  save.href = "#";
-  save.onclick = () => { save.href = exportPNG(); };
+  for (const button of styles) button.onclick = () => select(guessing, button.dataset.design);
   const resize = new ResizeObserver(draw);
   resize.observe(preview);
-  $("modal").addEventListener("close", () => resize.disconnect(), { once: true });
-  select(false);
-  document.fonts.ready.then(draw);
-  for (const name of names) {
+  function cleanup() {
+    clearTimeout(timer);
+    clearTimeout(feedback);
+    cancelAnimationFrame(frame);
+    resize.disconnect();
+    png.reset();
+    modal.removeEventListener("close", cleanup);
+    if (preview.isConnected) preview.closest(".shareSheet").remove();
+  }
+  modal.addEventListener("close", cleanup);
+  select(false, design);
+  document.fonts.ready.then(() => { if (active()) update(); });
+  for (const name of new Set(names)) {
     if (name === "…") continue;
-    portrait(name).then((img) => {
-      if (!img || !preview.isConnected || !$("modal").open) return;
+    portrait(name).then(img => {
+      if (!img || !active()) return;
       portraits.set(name, img);
-      draw();
+      if (design === "Transit" || name === data.a || name === target) update();
     });
   }
-  function file() {
-    return new File([Uint8Array.from(atob(exportPNG().split(",")[1]), c => c.charCodeAt(0))],
-      $("save").download, { type: "image/png" });
+  async function file() {
+    const filename = "GitHop-" + data.a + "-" + target + "-" + design + (guessing ? "-guess" : "") + ".png";
+    return new File([await png.get()], filename, {type:"image/png"});
   }
-  if ($("native")) $("native").onclick = async () => {
-    const files = [file()];
-    const payload = navigator.canShare?.({ files }) ? { files, text: message() } :
-      { text: guessing ? question : hops(path.length) + " to " + display(target), url: destination() };
+  save.onclick = async () => {
     try {
+      const image = await file();
+      const a = document.createElement("a");
+      a.download = image.name;
+      a.href = URL.createObjectURL(image);
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+    } catch { png.reset(); notice("Couldn’t save the PNG. Try copying the link."); }
+  };
+  const message = () => links.text + "\n" + links.url;
+  if (native) $("native").onclick = async () => {
+    const payload = {text:links.text, url:links.url};
+    try {
+      if (navigator.canShare) {
+        const text = message();
+        const image = await file().catch(() => null);
+        if (!active()) return;
+        const card = {files:[image], text};
+        if (image && navigator.canShare(card)) return await navigator.share(card);
+      }
       await navigator.share(payload);
     } catch (error) {
-      if (error.name !== "AbortError") $("link").focus();
+      if (error.name !== "AbortError") notice("Sharing unavailable. Try Copy link.");
     }
   };
   if (canCopy) $("imageCopy").onclick = async () => {
-    const button = $("imageCopy");
     try {
-      await navigator.clipboard.write([new ClipboardItem({ "image/png": file() })]);
-      button.textContent = "Copied ✓";
-    } catch {
-      button.textContent = "Save image";
-      save.click();
-    }
+      await navigator.clipboard.write([new ClipboardItem({ "image/png":png.get() })]);
+      notice("Image copied");
+    } catch { notice("Can’t copy the image. Use PNG to save it."); }
   };
-  $("inviteMe").onclick = () => invite(data.a);
-  $("postText").onclick = () => {
-    // GitHub handles may belong to unrelated people on X.
-    const person = target.toLowerCase() === "torvalds" ? "Linus Torvalds" : target;
-    const text = guessing
-      ? "How many hops do you think separate " + data.a + " and " + person + " on GitHub?"
-      : data.a + " → " + person + " in " + hops(path.length) + " on GitHub. How close are you?";
-    copy($("postText"), text + " #GitHop");
+  async function copyText(text, label) {
+    try {
+      await navigator.clipboard.writeText(text);
+      notice(label);
+    } catch { prompt("Copy this", text); }
+  }
+  $("moreShare").onclick = () => {
+    const extra = $("extraShare");
+    extra.hidden = !extra.hidden;
+    $("moreShare").setAttribute("aria-expanded", !extra.hidden);
+    if (!extra.hidden) extra.scrollIntoView({block:"nearest"});
   };
-  $("caption").onclick = () => copy($("caption"), message());
-  $("link").onclick = () => copy($("link"), destination());
-  $("copy").onclick = () => copy($("copy"), challenge);
+  $("inviteMe").onclick = () => { cleanup(); invite(data.a); };
+  $("caption").onclick = () => copyText(guessing ? message() :
+    all.map(name => "@" + name).join(" → ") + "\n" + hops(path.length) + " on GitHop\n" + links.url,
+    "Caption copied");
+  $("link").onclick = () => copyText(links.url, guessing ? "Guess link copied" : "Route link copied");
+  $("copy").onclick = () => copyText(challenge, "Challenge copied");
 }
 
 const login = params.get("a") || params.get("linus");

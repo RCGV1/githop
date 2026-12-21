@@ -41,7 +41,7 @@ export function paintCard(canvas, names, count, portraits, guess, width, design)
     c.beginPath(); c.roundRect(44,42,1112,546,24); c.fillStyle=cream; c.fill();
     rect(44,148,1112,5,blue);
     label("GitHop",84,120,61,blue,320);
-    label("GITHUB  /  SINGLE TRIP",812,112,25,blue,429,"right",700,"monospace");
+    label("GITHOP.APP  /  SINGLE TRIP",812,112,25,blue,429,"right",700,"monospace");
     for (let y=46;y<584;y+=24) rect(858,y,4,13,blue);
     for(const y of [42,588]) circle(860,y,23,blue);
     for(const [name,y,tag] of [[first,258,"FROM"],[last,452,"TO"]]) {
@@ -64,7 +64,7 @@ export function paintCard(canvas, names, count, portraits, guess, width, design)
     const ink="#101419", lime="#ceff3e";
     rect(0,0,1200,630,ink);
     label("GitHop",57,88,53,"white",310);
-    label("GITHUB  /  CONNECTION MAP",1140,81,23,lime,560,"right",600,"monospace");
+    label("GITHOP.APP  /  CONNECTION MAP",1140,81,23,lime,560,"right",600,"monospace");
     rect(58,121,1084,2,"#424a4d");
     label(guess?"How many hops?":number+" "+unit.toLowerCase(),48,281,146,lime,1090);
     const n=route.length;
