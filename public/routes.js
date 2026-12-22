@@ -57,6 +57,32 @@ export function variedContacts(edges, id) {
   return ranked;
 }
 
+// Rank directed follow neighbors by independent work with the endpoint.
+// Only already verified edges can nominate a contact. Ties keep input order.
+function shortcutContact(profiles,source,target,active) {
+  let best;
+  for (const {a,edges} of profiles) {
+    const id=a.toLowerCase(), start=id===source;
+    if (!start && id!==target) continue;
+    const contacts=new Map();
+    for (const [from,to,mode] of edges) {
+      if (mode!=="Social" || (start?from:to).toLowerCase()!==id) continue;
+      const peer=start?to:from, name=peer.toLowerCase();
+      if (validLogin(peer) && name!==source && name!==target)
+        contacts.set(name,{peer,start,work:new Set()});
+    }
+    for (const [from,to,mode,,path] of edges) {
+      if (!path || !active.includes(mode) || !["PRs","Reviews","Issues"].includes(mode)) continue;
+      const left=from.toLowerCase(), right=to.toLowerCase();
+      if (left!==id && right!==id) continue;
+      contacts.get(left===id?right:left)?.work.add(path.split("#")[0].toLowerCase());
+    }
+    for (const candidate of contacts.values())
+      if (candidate.work.size>(best?.work.size??0)) best=candidate;
+  }
+  return best;
+}
+
 export function browserRoutes({ base, legends, api }) {
   const featured = new Map(legends.map(([id]) => [id.toLowerCase(), id]));
   const indexed = new Map();
@@ -206,6 +232,19 @@ export function browserRoutes({ base, legends, api }) {
             joined = calculate();
           }
         }
+        // Restore a two-sided shortcut before a cached work-only detour
+        // sends us back to GitHub. These lookups never fetch a missing page.
+        if (joined.paths[b]?.length > 3 && live.length===2 && api.cachedEndpoint && active.includes("Social")) {
+          const endpoints=await Promise.all(live.map(id=>api.cachedEndpoint(id)));
+          ensure();
+          localWork.push(...endpoints);
+          const best=shortcutContact(endpoints,source,b.toLowerCase(),active);
+          if(best) {
+            localWork.push(await api.cachedEndpoint(best.peer));
+            ensure();
+          }
+          joined=calculate();
+        }
         // A cache match can shorten a shared chain. Do not let a long
         // cache-only match suppress normal endpoint discovery.
         if (joined.paths[b] && (precomputed?.paths[b] || joined.paths[b].length < detourHops))
@@ -308,36 +347,53 @@ export function browserRoutes({ base, legends, api }) {
     // A short connection through the work already returned needs no
     // speculative event read. Keep event discovery for misses and detours.
     let early = !hit && b && needsComments && profiles.some(p=>p.edges.length) ? calculate() : null;
-    let recovered = false;
+    let recovered = false, alternate, spentRanking = false;
+    async function checkThread(profile,lead) {
+      ensure();
+      const merge = lead.merged && active.includes("Reviews") &&
+        (lead.count < 2 || !active.includes(lead.mode));
+      const edges = await api.participants(lead,merge);
+      ensure();
+      if (edges.length) {
+        profile.edges.push(...edges);
+        early = calculate();
+        recovered = !!early.paths[b];
+      }
+    }
     let remaining = 2;
     // Spend at most the two existing fallback slots, only for an endpoint
     // whose account search GitHub explicitly rejected.
     const restricted = endpointWork.find(w=>w.sample?.unsearchable);
-    if (restricted && b && !problem && !early?.paths[b] && api.publicThreads && api.participants) {
+    if (restricted && b && !problem && (!early?.paths[b] || early.paths[b].length>3) && api.publicThreads && api.participants) {
       const {profile} = restricted;
       try {
         ensure();
         remaining--;
         const leads = await optionalSearch(api.publicThreads(profile.a), []);
         ensure();
-        const lead = leads.filter(t => (t.count && active.includes(t.mode)) ||
+        const ranked = leads.filter(t => (t.count && active.includes(t.mode)) ||
           (t.merged && active.includes("Reviews")))
-          .sort((x,y)=>Number(y.merged)-Number(x.merged) || y.count-x.count)[0];
+          .sort((x,y)=>Number(y.merged)-Number(x.merged) || y.count-x.count);
+        const [lead] = ranked;
         if (lead) {
           remaining--;
-          const merge = lead.merged && active.includes("Reviews") &&
-            (lead.count < 2 || !active.includes(lead.mode));
-          const edges = await api.participants(lead,merge);
-          ensure();
-          if (edges.length) {
-            profile.edges.push(...edges);
-            early = calculate();
-            recovered = !!early.paths[b];
-          }
+          await checkThread(profile,lead);
+          alternate = ranked.find(t=>t.project.toLowerCase()!==lead.project.toLowerCase());
         }
       } catch (err) {
         if (err.code === "cancel") throw err;
         problem = err;
+      }
+    }
+    // Use the otherwise unused ranking slot on a different project. Never
+    // drop a working path if the optional lookup fails.
+    if (alternate && (!early?.paths[b] || early.paths[b].length > 3)) {
+      spentRanking = true;
+      try {
+        await checkThread(restricted.profile,alternate);
+      } catch (err) {
+        if (err.code==="cancel") throw err;
+        if (!recovered) problem=err;
       }
     }
     const short = recovered || (!limitedSearch && early?.paths[b]?.length < detourHops);
@@ -365,6 +421,27 @@ export function browserRoutes({ base, legends, api }) {
     }
     ensure();
     let result = hit ? precomputed : (early && !codeChanged ? early : calculate());
+    // Probe one directed page from the opposite side of a long path.
+    // Recovered paths skipped the event pass. Other hits have spare fallback
+    // reads. A failed optional lookup must leave the verified route intact.
+    if (b && result.paths[b]?.length > 3 && live.length===2 && !problem &&
+        api.boundary && active.includes("Social") && (remaining || recovered || hit)) {
+      const candidates=restricted ? profiles.filter(p=>p!==restricted.profile) : profiles;
+      const best=shortcutContact(candidates,source,b.toLowerCase(),active);
+      if (best) {
+        try {
+          ensure();
+          const edges=await api.boundary(best.peer,best.start);
+          ensure();
+          if(edges.length){
+            profiles.push({a:best.peer,edges,groups:[]});
+            result=calculate();
+          }
+        } catch(err) {
+          if(err.code==="cancel")throw err;
+        }
+      }
+    }
     const canFollow = b && needsComments && active.includes("Social");
     let followers = [], socialLeads = [], following = [];
     if (canFollow && !problem && !reached(result)) {
@@ -499,7 +576,7 @@ export function browserRoutes({ base, legends, api }) {
         }
       }
     }
-    if (!rankedFollowers) remaining++;
+    if (!rankedFollowers && !spentRanking) remaining++;
     // Use only spare reads from the three-call fallback ceiling. An exhausted
     // collaborator search can still inspect a thread instead of ranking followers.
     if (b && !problem && (merger || !reached(result)) && needsComments && api.participants) {
@@ -660,7 +737,9 @@ export function browserRoutes({ base, legends, api }) {
           if (pair.includes(target) || project === source || project === target ||
               pair[0] === pair[1] || workPairs.has(pairKey(left,right))) return;
           const known = pair.some(id => id !== source && indexed.has(id));
-          const score = (onRoute ? 4 : 0) + (known ? 2 : 0) + Number(mode === "Reviews");
+          const ownerReply = pair.includes(project) && path.includes("/pull/");
+          const score = (onRoute ? 4 : 0) + (known ? 2 : 0) + Number(mode === "Reviews") +
+            (onRoute && ownerReply ? 5 : 0);
           threads.set(path.toLowerCase(),Math.max(score,threads.get(path.toLowerCase()) ?? 0));
         }
         // A missing work link anywhere on the chain takes priority, even

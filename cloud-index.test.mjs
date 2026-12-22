@@ -43,12 +43,16 @@ test("Concurrent daily refreshes share a claim, store IDs privately and publish 
 });
 test("Failure keeps last snapshot, caps retries and rejects identity changes",async()=>{
  const db=store();let calls=0;
+ // Keep the four probes within one UTC day regardless of the test runner clock.
+ const t=Date.UTC(2026,11,20);
  const ok=await refreshHops(db,fake,t);
  const run=hours=>refreshHops(db,()=>{calls++;return Response.json({id:6,type:"User",login:"RCGV1"})},t+hours*3600000);
  for(const hours of [24,25,30,31]){
    const r=await run(hours);assert.equal(r.detail,"identity");assert.equal(r.snapshot.digest,ok.snapshot.digest);
  }
  assert.equal(calls,2);
+ await run(48);
+ assert.equal(calls,3);
 });
 test("Shared sources reach legends without upstream calls and retain direction",async()=>{
  const base=[{a:"member",sharedHop:true,groups:[],edges:[["member","peer","PRs"],["peer","legend","Social"]]}];
@@ -513,4 +517,29 @@ test("Two disconnected verified threads can queue a single outward lookup and un
   assert.equal((await growthMetrics(db,day)).connected,3);
   assert.equal((await growthStatus(db,day)).requestsToday,4);
   assert.equal((await growthStatus(db,day)).pending,0);
+});
+
+test("An isolated multi-person PR can expand once through the verified repository owner's followers",async()=>{
+  for(const participated of [true,false]){
+    const db=store(), day=Date.UTC(2027,3,1), maintainer=person(80,"team");
+    const index={"user/bridge":[1,1,1]};
+    enqueue(db,prPath);
+    const request=url=>{
+      if(url.endsWith("/users/team"))return Response.json(maintainer);
+      if(url.includes("/team/followers?"))return Response.json([person(81,"bridge")]);
+      if(url.includes("/pulls/"))return Response.json({...pull,merged:false,merged_at:null});
+      return Response.json([reply(person(82,"peer")),reply(participated?maintainer:person(83,"someone"),902)]);
+    };
+    await drainOne(db,day,request,()=>index);
+    assert.equal((await growthStatus(db,day)).pending,Number(participated));
+    if(!participated)continue;
+    await drainOne(db,day+3600000,request,()=>index);
+    const base=await learnedProfiles(db,day+3600000);
+    const run=browserRoutes({base,legends:[],api:{}});
+    const result=await run({a:"owner",b:"bridge",enabled:modes});
+    assert.deepEqual(result.paths.bridge.map(e=>e.to),["team","bridge"]);
+    const status=await growthStatus(db,day);
+    assert.equal(status.pending,0);
+    assert.equal(status.requestsToday,4);
+  }
 });

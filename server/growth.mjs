@@ -408,12 +408,19 @@ export async function drainOne(db,now=Date.now(),request=fetch,reach=()=>({})){
       }
       const best=[...candidates].sort((a,b)=>b[1]-a[1])[0];
       if(best)await enqueue(db,"following/"+best[0],day).catch(()=>{});
-    }else if(gaps?.size){
+    }else if(gaps){
       // Only nominate someone just verified, never recursively crawl lists.
       const touched=new Set(links.flatMap(l=>[l.owner.toLowerCase(),l.writer.toLowerCase()]));
       const candidate=[...touched].filter(id=>gaps.has(id))
         .sort((a,b)=>gaps.get(b)-gaps.get(a) || a.localeCompare(b))[0];
-      if(candidate)await enqueue(db,"followers/"+candidate,day).catch(()=>{});
+      // An unconnected PR can also reveal a maintainer directly. Require
+      // two distinct verified participants and a reply or merge by the
+      // repository owner. Never infer participation from a repository name.
+      const owner=thread?.pull && links.length>=2 ? thread.repo.split("/")[0] : null;
+      const participant=owner && !updated["user/"+owner]?.[2] &&
+        links.some(link=>link.writer.toLowerCase()===owner);
+      const anchor=candidate ?? (participant ? owner : null);
+      if(anchor)await enqueue(db,"followers/"+anchor,day).catch(()=>{});
     }
     return done;
   } catch {

@@ -785,3 +785,47 @@ test("Restricted search uses verified public authorship and replies in either di
     assert.equal(calls.filter(p=>p==="/search/issues").length,2);
   }
 });
+
+test("A second project and a directed lookup from the opposite end can shorten a merge detour",async()=>{
+  const chain=["remote","one","two","three","four","five","other"];
+  const base=chain.slice(1).map((a,i)=>({a,groups:[],edges:[[chain[i],a,"Issues","work","org/repo/issues/"+(i+1)]]}));
+  for (const reverse of [false,true]) for (const kind of ["valid","opposite","offline","short"]) {
+    const reads=[];
+    const api=createDiscovery({request:async url=>{
+      const {pathname:p,searchParams}=new URL(url);
+      reads.push(p);
+      if(p==="/search/issues"){
+        const q=searchParams.get("q");
+        if(q.startsWith("commenter:visitor"))return unavailableSearch();
+        if(q.startsWith("commenter:other"))return json({items:[issue("bridge",1),issue("bridge",2)]});
+        const pr=(project,n,merged)=>({user:human("visitor"),comments:4,html_url:"https://github.com/"+project+"/pull/"+n,pull_request:{merged_at:merged?"today":null}});
+        return json({items:[pr("team/app",1,true),pr("team/app",2,true),pr("peer/game",3,false)]});
+      }
+      if(p==="/users/other/"+(reverse?"followers":"following"))return json([human("decoy"),human("bridge")]);
+      if(p==="/users/bridge/"+(reverse?"followers":"following")){
+        if(kind==="offline")throw Error("offline");
+        return json(kind==="opposite"?[]:[human("peer")]);
+      }
+      if(p.includes("/issues/")) {
+        const first=p.includes("team/app");
+        const path=first?"team/app/pull/1":"peer/game/pull/3";
+        return json([{user:human(first?(kind==="short"?"other":"remote"):"peer"),id:5,
+          html_url:"https://github.com/"+path+"#issuecomment-5",issue_url:url.split("/comments")[0]}]);
+      }
+      return json([]);
+    }});
+    const [a,b]=reverse?["other","visitor"]:["visitor","other"];
+    const result=await browserRoutes({base,legends:[],api})({a,b,enabled:modes});
+    assert.equal(result.paths[b].length,kind==="valid"?3:kind==="short"?1:7);
+    if(kind==="valid"){
+      const expected=reverse?["bridge","peer","visitor"]:["peer","bridge","other"];
+      assert.deepEqual(result.paths[b].map(e=>e.to),expected);
+      const before=reads.length;
+      const warm=await browserRoutes({base,legends:[],api})({a,b,enabled:modes});
+      assert.deepEqual(warm.paths[b].map(e=>e.to),expected);
+      assert.equal(reads.length,before);
+    }
+    assert.ok(reads.length<=(kind==="short"?8:10));
+    assert.ok(!reads.includes("/repos/team/app/issues/2/comments"));
+  }
+});
