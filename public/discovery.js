@@ -272,14 +272,37 @@ export function createDiscovery({
       ]);
     });
   }
-  // Reuse only verified work edges. Never turn search leads, rosters,
-  // stale follower lists or a cached error into an inferred relationship.
-  async function cachedWork() {
-    const entries = new Map([...(await cache?.workEntries?.() ?? []), ...memory]);
+  // Reuse normalized public evidence. A cached name, search lead or
+  // unconfirmed roster entry never establishes a relationship.
+  function localProfiles(entries) {
+    const time=now();
+    const alive=item=>item?.until>time && !item.missing && item.value;
+    // A source lookup and a bridge lookup can both hold the same page.
+    // Prefer a newer observation even when that page is now empty.
+    const checked=item=>alive(item) ? item.value.followersChecked ?? item.until - 6*3600000 : -Infinity;
     const profiles = [];
     for (const [name,item] of entries) {
-      if (!/^(updated|comments|code2|merge|replies)\//.test(name) ||
-          !(item?.until > now()) || item.missing) continue;
+      if (!alive(item)) continue;
+      const page=/^(first|last|profile|orgs)\/([^/]+)$/.exec(name);
+      if (page) {
+        const [,kind,id]=page;
+        if (!validLogin(id)) continue;
+        const value=item.value;
+        if (kind==="profile" && (!validLogin(value.a) || key(value.a)!==id)) continue;
+        if (kind==="first" && checked(entries.get("profile/"+id))>=checked(item)) continue;
+        const newer=kind==="profile" && checked(entries.get("first/"+id))>checked(item);
+        const list=kind==="profile" ? value.edges : value;
+        const anchor=kind==="last" ? 1 : 0;
+        const edges=newer || kind==="orgs" || !Array.isArray(list) ? [] : list.filter(e=>
+          Array.isArray(e) && e[2]==="Social" && validLogin(e[0]) && validLogin(e[1]) &&
+          key(e[anchor])===id && e[4]===e[1]+"?tab=following");
+        const groups=(kind==="profile" || kind==="orgs") && Array.isArray(value.groups)
+          ? value.groups.filter(g=>Array.isArray(g) && g[0]==="Orgs" &&
+            typeof g[1]==="string" && user.test(g[1]) && g[2]==="orgs/"+g[1]+"/people") : [];
+        if(edges.length || groups.length) profiles.push({a:kind==="profile"?value.a:id,edges,groups});
+        continue;
+      }
+      if (!/^(updated|comments|code2|merge|replies)\//.test(name)) continue;
       const edges = item.value?.edges ?? item.value;
       if (!Array.isArray(edges)) continue;
       const work = edges.filter(e => Array.isArray(e) && validLogin(e[0]) &&
@@ -288,19 +311,20 @@ export function createDiscovery({
     }
     return profiles;
   }
+  async function cachedWork() {
+    return localProfiles(new Map([...(await cache?.workEntries?.() ?? []), ...memory]));
+  }
   async function cachedEndpoint(id) {
     const entries = ["profile","updated","comments","code2","first","last","orgs"].map(k=>k+"/"+key(id));
     const missing = entries.filter(k=>!memory.has(k));
     const stored = cache?.getMany ? await cache.getMany(missing)
       : await Promise.all(missing.map(k=>cache?.get(k)));
-    const edges=[], groups=[];
-    for (const k of entries) {
-      const item=memory.get(k) ?? stored[missing.indexOf(k)];
-      if (!item?.value || item.until<=now()) continue;
-      const v=item.value;
-      edges.push(...(Array.isArray(v)?v:v.edges??[]));
-      groups.push(...(v.groups??[]));
-    }
+    const samples=new Map(entries.map(k=>[k,memory.get(k) ?? stored[missing.indexOf(k)]]));
+    const local=localProfiles(samples);
+    const edges=local.flatMap(p=>p.edges), groups=local.flatMap(p=>p.groups);
+    const code=samples.get("code2/"+key(id));
+    if(code?.until>now() && !code.missing && Array.isArray(code.value?.groups))
+      groups.push(...code.value.groups.filter(g=>g[0]==="Files"));
     return {a:id,edges,groups};
   }
   async function organizations(id) {

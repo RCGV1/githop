@@ -145,3 +145,74 @@ test("One authored issue can shorten a five-hop archive hit without discarding t
     assert.equal(!!result.partial,!available);
   }
 });
+
+test("Local follow pages and public memberships can complete a new pair without another request",async()=>{
+  const entries=new Map([
+    ["first/alice",{until:20,value:[["alice","left","Social","follows","left?tab=following"]]}],
+    ["last/bob",{until:20,value:[["right","bob","Social","follows","bob?tab=following"]]}],
+    ["profile/left",{until:20,value:{a:"left",groups:[group("shared")],edges:[]}}],
+    ["orgs/right",{until:20,value:{groups:[group("shared")]}}]
+  ]);
+  const api=createDiscovery({now:()=>10,cache:{workEntries:async()=>[...entries],get:k=>entries.get(k)},
+    request:()=>assert.fail("no network")});
+  const result=await runWith(api)(query);
+  assert.deepEqual(result.paths.bob.map(s=>s.to),["left","right","bob"]);
+  assert.deepEqual(result.paths.bob.map(s=>s.m),["Social","Orgs","Social"]);
+});
+
+test("Cross-search reuse enforces expiry, direction and the original list owner",async()=>{
+  const social=(a,b)=>[a,b,"Social","follows",b+"?tab=following"];
+  const entries=[
+    ["first/alice",{until:11,value:[social("alice","peer"),social("bob","alice"),social("alice","ghost")]}],
+    ["last/bob",{until:11,value:[social("bob","alice"),social("unrelated","other")]}],
+    ["profile/other",{until:11,value:{a:"alice",groups:[group("wrong")],edges:[social("alice","bob")]}}],
+    ["first/peer",{until:10,value:[social("peer","bob")]}],
+    ["last/peer",{until:11,missing:true,value:[social("bob","peer")]}],
+  ];
+  const api=createDiscovery({now:()=>10,cache:{workEntries:async()=>entries}});
+  const local=await api.cachedWork();
+  assert.deepEqual(local.flatMap(p=>p.edges),[social("alice","peer")]);
+  assert.deepEqual(local.flatMap(p=>p.groups),[]);
+});
+
+test("A featured search trades a ranking read for a directed second hop, even in reverse", async()=>{
+  for(const reverse of [false,true])for(const fallback of [false,true]) {
+    const calls=[];
+    const api=createDiscovery({request:async url=>{
+      const {pathname:p,searchParams}=new URL(url);
+      calls.push(p);
+      if (p==="/users/alice/"+(reverse?"following":"followers")) return Response.json([person("peer"),person("other")]);
+      if (p==="/users/peer/"+(reverse?"following":"followers")) {
+        return fallback ? new Response(null,{status:404}) : Response.json([person("bob")]);
+      }
+      if (p==="/search/issues") {
+        const q=searchParams.get("q");
+        if (q.includes("is:merged")) throw Error("unexpected ranking request");
+        const owner=q.startsWith("commenter:alice ")?"colleague":q.startsWith("commenter:peer ")?"bob":null;
+        return Response.json({items:owner?[{user:person(owner),html_url:"https://github.com/org/project/issues/5"}]:[]});
+      }
+      return Response.json([]);
+    }});
+    const run=runWith(api,[],[["bob"]]);
+    const [a,b]=reverse?["bob","alice"]:["alice","bob"];
+    const result=await run({a,b,enabled:modes});
+    assert.deepEqual(result.paths[b]?.map(s=>s.to),["peer",b]);
+    assert.equal(calls.length,fallback?7:6);
+    assert.equal(result.paths[b].filter(s=>s.m==="Social").length,fallback?1:2);
+  }
+});
+
+test("A refreshed empty follower page supersedes a bridge page even before its expiry",async()=>{
+  const page=["alice","bob","Social","@bob follows @alice","bob?tab=following"];
+  const entries=new Map([
+    ["first/alice",{until:6*3600000+10,value:[page]}],
+    ["profile/alice",{until:6*3600000,value:{a:"alice",edges:[],groups:[group("team")],followersChecked:20}}]
+  ]);
+  const api=createDiscovery({now:()=>30,cache:{workEntries:async()=>[...entries],get:k=>entries.get(k)}});
+  assert.deepEqual((await api.cachedWork()).flatMap(p=>p.edges),[]);
+  assert.deepEqual((await api.cachedEndpoint("alice")).edges,[]);
+  entries.get("first/alice").until+=15;
+  const newer=await api.cachedEndpoint("alice");
+  assert.deepEqual(newer.edges,[page]);
+  assert.deepEqual(newer.groups,[group("team")]);
+});

@@ -220,7 +220,7 @@ export function browserRoutes({ base, legends, api }) {
       ensure();
       if (localWork.length) {
         let joined = calculate();
-        // Work samples omit directed follows. Restore the cached boundary
+        // The bounded cache scan can miss follow pages. Restore the boundary
         // of a merge partner before accepting a longer route on reload.
         if (joined.paths[b]?.length >= detourHops && api.cachedEndpoint && active.includes("Social")) {
           const endpoint = live[0].toLowerCase();
@@ -541,16 +541,21 @@ export function browserRoutes({ base, legends, api }) {
         }
       }
     }
-    if (twoSided && !problem && remaining && (!reached(result) ||
-        (result.paths[b].length>=5 && !shortcutContact(profiles,source,b.toLowerCase(),active)))) {
-      const sides=[{list:followers,start:true},{list:following,start:false}];
+    // With a featured endpoint and one remaining work read, spend the
+    // ranking slot on a verified follow page. Keep the work read for a miss.
+    const extendSingle = b && live.length===1 && remaining===1 && !merger &&
+      !spentRanking && socialLeads.length>1 && api.boundary && api.pickFollower && !reached(result);
+    const extendBoth = twoSided && remaining && (!reached(result) ||
+      (result.paths[b].length>=5 && !shortcutContact(profiles,source,b.toLowerCase(),active)));
+    if (!problem && (extendSingle || extendBoth)) {
+      const sides=[{list:followers,start:true},{list:following,start:false}].filter(s=>s.list.length);
       const rank=side=>side.list.filter(id=>indexed.has(id.toLowerCase())).length;
       sides.sort((x,y)=>rank(x)-rank(y) || x.list.length-y.list.length);
       for (const side of sides) {
         // Keep a thread read when there is a discussion worth verifying.
         if (!remaining && (spentRanking || threads.length)) break;
-        if (remaining) remaining--;
-        else spentRanking=true;
+        if (extendSingle || !remaining) spentRanking=true;
+        else remaining--;
         const peer=side.list.find(id=>!indexed.has(id.toLowerCase())) ?? side.list[0];
         try {
           ensure();
@@ -579,8 +584,9 @@ export function browserRoutes({ base, legends, api }) {
         ensure();
         progress("Checking for a path through followers…");
         try {
-          rankedFollowers = socialLeads.length > 1;
-          const id = await optionalSearch(api.pickFollower(socialLeads, current), socialLeads[0]);
+          rankedFollowers = !spentRanking && socialLeads.length > 1;
+          const id = spentRanking ? socialLeads[0] :
+            await optionalSearch(api.pickFollower(socialLeads, current), socialLeads[0]);
           ensure();
           if (id && socialLeads.includes(id)) {
             const edges = await comments(id);
