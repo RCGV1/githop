@@ -267,3 +267,40 @@ test("Long archived branches leave room to find a shorter directed route or keep
     assert.deepEqual(pages,["alice","spare","short"]);
   }
 });
+
+test("A single learned follow can hide a shorter route through the same contact",async()=>{
+  const base=["first","step2","step3","step4","step5"].map((a,i,ids)=>({
+    a,learned:true,groups:[],edges:[[a,ids[i+1]??"bob","Social","Follow",""]]
+  }));
+  for(const precomputed of [false,true]) {
+    const pages=[];
+    const api=createDiscovery({request:async url=>{
+      const {pathname}=new URL(url);
+      if(pathname.endsWith("/followers")) {
+        const id=pathname.split("/")[2];
+        pages.push(id);
+        return Response.json([person(id==="alice"?"first":"bob")]);
+      }
+      return Response.json(pathname==="/search/issues"?{items:[]}:[]);
+    }});
+    const input=precomputed?[...base,{a:"first",learned:true,groups:[],edges:[
+      ["alice","first","Social","Follow","first?tab=following"]]}]:base;
+    const result=await runWith(api,input,[["bob"]])({...query,enabled:modes});
+    assert.deepEqual(result.paths.bob.map(x=>x.to),["first","bob"]);
+    assert.deepEqual(pages,["alice","first"]);
+  }
+});
+
+test("A warm learned path skips extra endpoint requests on reload",async()=>{
+  const chain=["alice","first","second","third","fourth","bob"];
+  const base=chain.slice(1).map((a,i)=>({a,learned:true,groups:[],edges:[
+    [chain[i],a,"Social","Follow",a+"?tab=following"]
+  ]}));
+  const cached={a:"alice",groups:[],edges:base[0].edges};
+  let calls=0;
+  const api={cachedEndpoint:async()=>cached,boundary:async()=>{calls++;return []},
+    comments:async()=>{calls++;return []}};
+  const result=await runWith(api,base,[["bob"]])({...query,enabled:modes});
+  assert.equal(result.paths.bob.length,5);
+  assert.equal(calls,0);
+});

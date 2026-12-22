@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { modes, search } from "./graph.mjs";
 import { readSnapshot } from "./snapshot.mjs";
 import { legends } from "./data.mjs";
+import {backgroundPools} from "./server/background.mjs";
 import {reachIndex} from "./server/reach.mjs";
 import { archiveRow, unpackGraph } from "./public/archive.js";
 const profiles = readSnapshot();
@@ -56,7 +57,9 @@ if (process.argv.includes("--bootstrap")) {
   }
 }
 fs.mkdirSync("dist", { recursive: true });
-fs.writeFileSync("dist/reach.json",JSON.stringify(reachIndex(profiles,legends)));
+const reach=reachIndex(profiles,legends);
+fs.writeFileSync("dist/reach.json",JSON.stringify(reach));
+fs.writeFileSync("dist/background.json",JSON.stringify(backgroundPools(profiles,reach)));
 fs.rmSync("dist/site", { recursive: true, force: true });
 fs.cpSync("public", "dist/site", { recursive: true });
 import { guide } from "./render-guide.mjs";

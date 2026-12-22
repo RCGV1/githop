@@ -90,7 +90,7 @@ export function browserRoutes({ base, legends, api }) {
   const indexedOrgs = new Set();
   // Track up to two distinct neighbors. Repeated comments with one
   // collaborator still leave only one way in or out of this account.
-  const archive = new Set(), neighbor = new Map();
+  const learned = new Set(), archive = new Set(), neighbor = new Map();
   function note(a,b){
     const k=a.toLowerCase(), other=b.toLowerCase();
     if(k===other)return;
@@ -113,6 +113,7 @@ export function browserRoutes({ base, legends, api }) {
     }
     for (const [a, b, mode] of p.edges) {
       note(a,b); note(b,a);
+      if(p.learned){learned.add(a.toLowerCase());learned.add(b.toLowerCase())}
       if(p.offline){archive.add(a.toLowerCase());archive.add(b.toLowerCase())}
       if (mode === "Social") knownFollows.add(fromKey(a,b));
       if (mode !== "Social" && mode !== "Orgs") workPairs.add(pairKey(a,b));
@@ -252,6 +253,7 @@ export function browserRoutes({ base, legends, api }) {
       }
     }
     const hit = precomputed && reached(precomputed);
+    let learnedShortcut=false;
     if(hit && precomputed.paths[b].length>1 && live.length){
       if(api.cachedEndpoint){
         for(const id of live){
@@ -261,9 +263,13 @@ export function browserRoutes({ base, legends, api }) {
         }
         if(profiles.length)precomputed=calculate();
       }
+      // A warm endpoint has already had its live shortcut check.
+      learnedShortcut=!profiles.length && live.length===1 && precomputed.paths[b].length>=5 &&
+        learned.has(live[0].toLowerCase());
       // One archive endpoint at most. On a long detour, a combined
       // discussion search can also supply a specific artifact to verify.
-      const thin=live.find(id=>archive.has(id.toLowerCase()) && neighbor.get(id.toLowerCase()));
+      const thin=live.find(id=>archive.has(id.toLowerCase()) && neighbor.get(id.toLowerCase())) ??
+        (learnedShortcut ? live[0] : null);
       if(thin && precomputed.paths[b].length>=3 && api.boundary){
         const atStart=thin.toLowerCase()===source;
         const profile={a:thin,edges:[],groups:[]};
@@ -444,13 +450,17 @@ export function browserRoutes({ base, legends, api }) {
     }
     // Long paths found through a historical contact can hide a shorter
     // live branch. Use at most the two remaining lookups on other contacts.
-    if (b && !hit && !problem && live.length===1 && remaining && api.boundary &&
+    if (b && !problem && live.length===1 && (!hit || learnedShortcut) && remaining && api.boundary &&
         active.includes("Social") && result.paths[b]?.length>=detourHops) {
       const start=live[0].toLowerCase()===source;
       const path=result.paths[b], adjacent=start?path[0].to:path.at(-1).from;
-      if (archive.has(adjacent.toLowerCase())) {
+      if (archive.has(adjacent.toLowerCase()) || learned.has(adjacent.toLowerCase())) {
         const leads=new Set();
-        for (const [from,to,mode] of profiles[0].edges) {
+        // A sampled follow is evidence of one link, not the contact’s
+        // entire neighborhood. Try that contact before unrelated branches.
+        if (learned.has(adjacent.toLowerCase()) && (start?path[0]:path.at(-1)).m==="Social")
+          leads.add(adjacent);
+        for (const [from,to,mode] of hit ? [] : profiles[0].edges) {
           const peer=start?to:from;
           if (mode==="Social" && (start?from:to).toLowerCase()===live[0].toLowerCase() &&
               validLogin(peer) && !indexed.has(peer.toLowerCase())) leads.add(peer);
@@ -601,7 +611,7 @@ export function browserRoutes({ base, legends, api }) {
           if (edges.length) {
             profiles.push({a:peer,edges,groups:[]});
             result=calculate();
-            if (reached(result)) break;
+            if (reached(result) && (!extendSingle || result.paths[b].length<detourHops)) break;
           }
         } catch (err) {
           if (err.code==="cancel") throw err;

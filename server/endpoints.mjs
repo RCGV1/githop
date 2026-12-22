@@ -50,7 +50,7 @@ export async function serveApi(req,env,ctx,reach){
     if(search)return empty(400);
     if(path==="/hop-index")return json(await sharedRead("feed",60000,()=>hopFeed(env.DB)),300);
     if(path==="/hop-status")return json(await sharedRead("status",30000,async()=>JSON.stringify({
-      mode:idleEnabled(env)?"on-demand+hourly":env.GITHOP_VERIFY==="on"?"on-demand":"paused",snapshot:await latestHop(env.DB),growth:await growthStatus(env.DB),
+      mode:idleEnabled(env)?"on-demand+background":env.GITHOP_VERIFY==="on"?"on-demand":"paused",snapshot:await latestHop(env.DB),growth:await growthStatus(env.DB),
       scheduled:env.GITHOP_VERIFY==="on",allocation:await growthMetrics(env.DB)
     })),30);
     return empty(405);

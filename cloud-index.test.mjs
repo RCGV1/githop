@@ -441,7 +441,7 @@ test("A verified merge unlocks another account and queues only one directed expa
   assert.equal(db.sql.prepare("SELECT org FROM org_samples WHERE state='pending'").get().org,"following/owner");
   await drainOne(db,day+60000,request,()=>index);
   assert.match(seen.at(-1),/users\/owner\/following/);
-  assert.deepEqual(await growthMetrics(db,day),{requests:{bridge:1,expand:2},targets,idleLimit:36,connected:2,connectedPerRequest:0.667});
+  assert.deepEqual(await growthMetrics(db,day),{requests:{bridge:1,expand:2},targets,idleLimit:300,demandReserve:200,connected:2,connectedPerRequest:0.667});
   assert.equal((await growthStatus(db,day)).pending,0);
   await drainOne(db,day+120000,request,()=>index);
   assert.equal(seen.length,3);
@@ -553,7 +553,7 @@ test("Idle verification shares real evidence without creating visitor events or 
     if(url.includes("/author/following?"))return Response.json([person(13,"neighbor"),{...person(15,"bot"),type:"Bot"}]);
     return Response.json([discussion]);
   };
-  const run=(now,idle=true)=>drainOne(db,now,request,()=>index,idle);
+  const run=(now,idle=true)=>drainOne(db,now,request,()=>index,idle && {events:["team"],following:["author"]});
   await run(day,false);
   assert.equal(calls.length,0);
   await Promise.all(Array.from({length:12},()=>run(day)));
@@ -572,12 +572,16 @@ test("Idle verification shares real evidence without creating visitor events or 
   assert.deepEqual(await learnedProfiles(db,day+7*86400000),[]);
 });
 
-test("Hourly samples leave capacity for demand, obey backoff and stop at 36 total reads",async()=>{
+test("Background reads are paced, obey backoff and reserve 200 reads for demand",async()=>{
   const db=store(), day=Date.UTC(2027,5,1), hour=3600000;
   const index={};
-  for(let i=0;i<60;i++){
+  const pools={events:[],members:[],following:[]};
+  for(let i=0;i<500;i++){
     index["members/team"+i]=[1,1,1];
     index["user/person"+i]=[1,1,1];
+    pools.events.push("team"+i);
+    pools.members.push("team"+i);
+    pools.following.push("person"+i);
   }
   let calls=0;
   const request=url=>{
@@ -585,21 +589,29 @@ test("Hourly samples leave capacity for demand, obey backoff and stop at 36 tota
     const match=url.match(/users\/(person\d+)$/);
     return Response.json(match ? person(7,match[1]) : []);
   };
-  for(let i=0;i<24;i++)await drainOne(db,day+hour*i,request,()=>index,true);
-  assert.equal(calls,36);
-  assert.equal((await growthStatus(db,day)).requestsToday,36);
+  for(let i=0;i<240;i++){
+    await drainOne(db,day+i*360000,request,()=>index,pools);
+    assert.ok(calls<=Math.ceil((i+1)*300/240));
+  }
+  assert.equal(calls,300);
+  assert.equal((await growthStatus(db,day)).requestsToday,300);
+  assert.equal((await growthMetrics(db,day)).requests.idle,300);
   const next=day+86400000;
-  db.sql.prepare("UPDATE org_budget SET used=400,day=?").run(next/86400000);
-  await drainOne(db,next,request,()=>index,true);
-  assert.equal(calls,36);
+  db.sql.prepare("UPDATE org_budget SET used=299,day=? WHERE slot=1").run(next/86400000);
+  await drainOne(db,next,request,()=>index,{following:pools.following});
+  assert.equal(calls,300);
+  await drainOne(db,next+720000,request,()=>index,pools);
+  assert.equal(calls,301);
+  await drainOne(db,next+1800000,request,()=>index,pools);
+  assert.equal(calls,301);
   enqueue(db,"visitororg");
   await drainOne(db,next+hour,url=>{
     assert.match(url,/orgs\/visitororg\//);
     return new Response(null,{status:429,headers:{"retry-after":"7400"}});
-  },()=>index,true);
+  },()=>index,pools);
   assert.equal((await growthStatus(db,next+hour)).lastCheck,"rate-limited");
-  await drainOne(db,next+2*hour,request,()=>index,true);
-  assert.equal(calls,36);
+  await drainOne(db,next+2*hour,request,()=>index,pools);
+  assert.equal(calls,301);
 });
 
 test("Background jobs require enabled verification and both OAuth bindings",async()=>{
@@ -608,4 +620,36 @@ test("Background jobs require enabled verification and both OAuth bindings",asyn
   assert.ok(idleEnabled(env));
   for(const key of Object.keys(env))assert.equal(idleEnabled({...env,[key]:""}),false);
   assert.equal(idleEnabled({...env,GITHOP_IDLE:"off"}),false);
+});
+
+test("Background pools prefer active followers and rooted communities with real work",async()=>{
+  const {backgroundPools}=await import("./server/background.mjs");
+  const pools=backgroundPools([{a:"author",groups:[["Orgs","Team"],["Orgs","other"]],edges:[
+    ["author","follower","Social"],["author","ghost","Social"],
+    ["author","peer","Issues","Commented on","Team/project/issues/3"]
+  ]}],{"user/author":[1,1,1],"user/follower":[1,1,1],"user/peer":[1,1,2],
+    "members/team":[1,1,1],"members/other":[1,1,0],"user/ghost":[1,1,1]});
+  assert.deepEqual(pools,{following:["follower","author"],events:["team"],members:["team"]});
+});
+
+test("A verified disconnected collaborator can bridge through a follower on an idle tick",async()=>{
+  const db=store(), day=Date.UTC(2027,5,1), now=day+18*60000;
+  const links=[1,2].map(n=>({owner:"author",writer:"peer"+n,mode:"Issues",
+    path:"team/project/issues/"+n,ids:[1,n+10,5,10,n]}));
+  db.sql.prepare("INSERT INTO org_samples(org,state,expires,payload) VALUES(?,'verified',?,?)")
+    .run("team",day/86400000+7,JSON.stringify(links));
+  const index={"user/bridge":[1,1,1]},calls=[];
+  const request=url=>{
+    calls.push(new URL(url).pathname);
+    return Response.json(url.endsWith("/author")?person(1,"author"):[person(14,"bridge")]);
+  };
+  const run=t=>drainOne(db,t,request,()=>index,{following:["bridge"]});
+  await run(now);
+  await run(now+60000);
+  assert.deepEqual(calls,["/users/author","/users/author/followers"]);
+  assert.equal((await growthMetrics(db,now)).connected,3);
+  const base=await learnedProfiles(db,now);
+  const result=await browserRoutes({base,legends:[],api:{}})({a:"peer1",b:"bridge",enabled:modes});
+  assert.deepEqual(result.paths.bridge.map(x=>x.to),["author","bridge"]);
+  assert.equal((await growthStatus(db,now)).pending,0);
 });
