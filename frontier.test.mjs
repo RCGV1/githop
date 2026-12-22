@@ -216,3 +216,31 @@ test("A refreshed empty follower page supersedes a bridge page even before its e
   assert.deepEqual(newer.edges,[page]);
   assert.deepEqual(newer.groups,[group("team")]);
 });
+
+test("A lone contact or a second distinct contact can bridge a featured search within the same budget",async()=>{
+  for (const reverse of [false,true]) for (const single of [false,true]) {
+    const pages=[], calls=[];
+    const direction=reverse?"following":"followers";
+    const api=createDiscovery({request:async url=>{
+      const {pathname,searchParams}=new URL(url);
+      calls.push(pathname);
+      if (pathname.endsWith("/"+direction)) {
+        const id=pathname.split("/")[2];
+        pages.push(id);
+        const names=id==="alice" ? (single?["bridge"]:["deadend","bridge","unused"]) :
+          id==="bridge"?["bob"]:[];
+        return Response.json(names.map(person));
+      }
+      if (pathname==="/search/issues") {
+        const alice=searchParams.get("q").startsWith("commenter:alice ");
+        return Response.json({items:alice?[{user:person("colleague"),html_url:"https://github.com/org/project/issues/5"}]:[]});
+      }
+      return Response.json([]);
+    }});
+    const [a,b]=reverse?["bob","alice"]:["alice","bob"];
+    const result=await runWith(api,[],[["bob"]])({a,b,enabled:modes});
+    assert.deepEqual(result.paths[b]?.map(step=>step.to),["bridge",b]);
+    assert.deepEqual(pages,single?["alice","bridge"]:["alice","deadend","bridge"]);
+    assert.equal(calls.length,single?6:7);
+  }
+});

@@ -541,20 +541,26 @@ export function browserRoutes({ base, legends, api }) {
         }
       }
     }
-    // With a featured endpoint and one remaining work read, spend the
-    // ranking slot on a verified follow page. Keep the work read for a miss.
+    // A single contact never needs ranking. Use the contact read for its
+    // directed page and leave the spare ranking slot for thread evidence.
     const extendSingle = b && live.length===1 && remaining===1 && !merger &&
-      !spentRanking && socialLeads.length>1 && api.boundary && api.pickFollower && !reached(result);
+      !spentRanking && socialLeads.length && api.boundary && api.pickFollower && !reached(result);
     const extendBoth = twoSided && remaining && (!reached(result) ||
       (result.paths[b].length>=5 && !shortcutContact(profiles,source,b.toLowerCase(),active)));
     if (!problem && (extendSingle || extendBoth)) {
       const sides=[{list:followers,start:true},{list:following,start:false}].filter(s=>s.list.length);
       const rank=side=>side.list.filter(id=>indexed.has(id.toLowerCase())).length;
       sides.sort((x,y)=>rank(x)-rank(y) || x.list.length-y.list.length);
+      if (extendSingle && sides.length===1) {
+        const side=sides[0];
+        const peers=[...new Set(side.list.filter(id=>!indexed.has(id.toLowerCase())))];
+        if (peers.length>1) sides.push({list:[peers[1]],start:side.start});
+      }
       for (const side of sides) {
         // Keep a thread read when there is a discussion worth verifying.
         if (!remaining && (spentRanking || threads.length)) break;
-        if (extendSingle || !remaining) spentRanking=true;
+        const useRanking = extendSingle && socialLeads.length>1 && !spentRanking;
+        if (useRanking || !remaining) spentRanking=true;
         else remaining--;
         const peer=side.list.find(id=>!indexed.has(id.toLowerCase())) ?? side.list[0];
         try {
@@ -569,7 +575,10 @@ export function browserRoutes({ base, legends, api }) {
         } catch (err) {
           if (err.code==="cancel") throw err;
           // A stale neighbor says nothing about either endpoint.
-          if (err.code==="missing") continue;
+          if (err.code==="missing") {
+            if (extendSingle) break;
+            continue;
+          }
           if (!reached(result)) problem=err;
           break;
         }
