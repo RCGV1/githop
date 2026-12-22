@@ -107,3 +107,49 @@ test("Community expansion reserves space for new orgs without inferring links fr
   assert.deepEqual(result.map(p=>p.a),["carol","zack"]);
   assert.deepEqual(await expand(rows.reverse()),result);
 });
+
+test("History validates review URLs and identities, including personal repositories",async()=>{
+  const e=comment(alice,bob);
+  delete e.org;
+  e.payload.comment.issue_url="https://api.github.com/repos/org/repo/issues/1";
+  assert.equal(archiveEvidence(e).edge[2],"Issues");
+  e.payload.comment.issue_url+="/extra";
+  assert.equal(archiveEvidence(e),undefined);
+  const path="https://github.com/org/repo/pull/7";
+  e.type="PullRequestReviewEvent";
+  e.payload={action:"created",
+    pull_request:{id:99,user:alice,number:7,html_url:path,base:{repo:{id:456,full_name:"org/repo",private:false}}},
+    review:{id:22,user:bob,submitted_at:e.created_at,state:"approved",html_url:path+"#pullrequestreview-22",
+      pull_request_url:"https://api.github.com/repos/org/repo/pulls/7"}};
+  const {archiveRow,unpackGraph}=await import("./public/archive.js");
+  const rows=await bootstrap([],[[alice.login]],Readable.from([JSON.stringify(e)]),{history:true});
+  assert.equal(rows[0].edges[0][3],"Reviewed org/repo/pull/7");
+  assert.deepEqual(unpackGraph({profiles:[],archive:rows.map(archiveRow)}).profiles,rows);
+  for(const change of [x=>x.actor=carol,x=>x.payload.review.user=alice,x=>x.payload.review.html_url+="1",
+    x=>x.payload.pull_request.base.repo.private=true,x=>x.payload.review.state="dismissed",
+    x=>x.payload.review.user.type="Bot",x=>x.payload.review.pull_request_url+="1"]){
+    const copy=structuredClone(e);
+    change(copy);
+    assert.equal(archiveEvidence(copy),undefined);
+  }
+});
+
+test("Coauthors require distinct reciprocal pushes by both numeric account identities",async()=>{
+  const address=u=>u.id+"+"+u.login+"@users.noreply.github.com";
+  function push(actor,other,digit){
+    const sha=digit.repeat(40);
+    return {...comment(alice,actor),type:"PushEvent",payload:{repository_id:456,commits:[
+      {sha,distinct:true,url:"https://api.github.com/repos/org/repo/commits/"+sha,
+        author:{email:address(actor)},message:"Change\n\nCo-authored-by: Person <"+address(other)+">"}]}};
+  }
+  const run=events=>bootstrap([],[[alice.login]],Readable.from(events.map(e=>JSON.stringify(e)+"\n")),{history:true});
+  const a=push(alice,bob,"a"),b=push(bob,alice,"b");
+  assert.deepEqual(await run([a,a]),[]);
+  assert.deepEqual(await run([a,push(bob,alice,"a")]),[]);
+  assert.deepEqual(await run([a,push(bob,{...alice,id:99},"b")]),[]);
+  const rows=await run([a,b]);
+  assert.equal(rows[0].edges[0][2],"Coauthors");
+  assert.ok(!JSON.stringify(rows).includes("noreply"));
+  const {archiveRow,unpackGraph}=await import("./public/archive.js");
+  assert.deepEqual(unpackGraph({profiles:[],archive:rows.map(archiveRow)}).profiles,rows);
+});

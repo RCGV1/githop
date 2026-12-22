@@ -9,6 +9,9 @@ const extend = process.argv.indexOf("--extend");
 const communities = process.argv.indexOf("--communities");
 if (communities !== -1 && (extend === -1 || !process.argv[communities+1]))
   throw Error("Use --bootstrap --extend additional.jsonl --communities communities.jsonl");
+const history=process.argv.indexOf("--history");
+if (history!==-1 && (communities===-1 || !process.argv[history+1]))
+  throw Error("Use --history events.jsonl after --communities");
 let archive;
 if (extend !== -1 && (!process.argv.includes("--bootstrap") || !process.argv[extend+1]))
   throw Error("Use --bootstrap --extend additional.jsonl with seed events on stdin");
@@ -37,9 +40,17 @@ if (process.argv.includes("--bootstrap")) {
       profiles.push(...extraLinks);
       console.log("Community links",extraLinks.length);
     }
+    if (history!==-1) {
+      const batch=await bootstrap(profiles,legends,fs.createReadStream(process.argv[history+1]),
+        {identities,budget:600000,encode:archiveRow,communities:true,history:true});
+      if (!batch.length) throw Error("No rooted historical work");
+      archive.push(...batch.map(archiveRow));
+      profiles.push(...batch);
+      console.log("Historical work links",batch.length);
+    }
     const bytes=archiveSize();
     const restored=unpackGraph({profiles:[],archive}).profiles;
-    if (bytes>(communities === -1 ? 240000 : 480000) || JSON.stringify(restored)!==JSON.stringify(profiles.slice(-archive.length)))
+    if (bytes>(history!==-1 ? 1080000 : communities === -1 ? 240000 : 480000) || JSON.stringify(restored)!==JSON.stringify(profiles.slice(-archive.length)))
       throw Error("Archive exceeds budget or failed round-trip verification");
     console.log("Extended archive by",archive.length-extra.length,"links to",archive.length,"in",bytes,"bytes");
   }

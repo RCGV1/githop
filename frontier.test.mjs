@@ -244,3 +244,26 @@ test("A lone contact or a second distinct contact can bridge a featured search w
     assert.equal(calls.length,single?6:7);
   }
 });
+
+test("Long archived branches leave room to find a shorter directed route or keep the original",async()=>{
+  const base=["first","step2","step3","step4","step5"].map((a,i,ids)=>({
+    a,offline:"2025-09-09T15",groups:[],edges:[edge(a,ids[i+1]??"bob","work",i+1)]
+  }));
+  for (const success of [true,false]) {
+    const pages=[];
+    const api=createDiscovery({request:async url=>{
+      const {pathname}=new URL(url);
+      if(pathname.endsWith("/followers")){
+        const id=pathname.split("/")[2];
+        pages.push(id);
+        if(id==="alice")return Response.json(["first","spare","short","unused"].map(person));
+        if(id==="short" && success)return Response.json([person("bob")]);
+        return Response.json([]);
+      }
+      return Response.json(pathname==="/search/issues"?{items:[]}:[]);
+    }});
+    const result=await runWith(api,base,[["bob"]])({...query,enabled:modes});
+    assert.equal(result.paths.bob.length,success?2:6);
+    assert.deepEqual(pages,["alice","spare","short"]);
+  }
+});

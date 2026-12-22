@@ -442,6 +442,37 @@ export function browserRoutes({ base, legends, api }) {
         }
       }
     }
+    // Long paths found through a historical contact can hide a shorter
+    // live branch. Use at most the two remaining lookups on other contacts.
+    if (b && !hit && !problem && live.length===1 && remaining && api.boundary &&
+        active.includes("Social") && result.paths[b]?.length>=detourHops) {
+      const start=live[0].toLowerCase()===source;
+      const path=result.paths[b], adjacent=start?path[0].to:path.at(-1).from;
+      if (archive.has(adjacent.toLowerCase())) {
+        const leads=new Set();
+        for (const [from,to,mode] of profiles[0].edges) {
+          const peer=start?to:from;
+          if (mode==="Social" && (start?from:to).toLowerCase()===live[0].toLowerCase() &&
+              validLogin(peer) && !indexed.has(peer.toLowerCase())) leads.add(peer);
+        }
+        for (const peer of leads) {
+          if (!remaining || result.paths[b].length<detourHops) break;
+          remaining--;
+          try {
+            ensure();
+            const edges=await api.boundary(peer,start);
+            ensure();
+            if (edges.length) {
+              profiles.push({a:peer,edges,groups:[]});
+              result=calculate();
+            }
+          } catch(err) {
+            if(err.code==="cancel")throw err;
+            if(err.code!=="missing")break;
+          }
+        }
+      }
+    }
     const canFollow = b && needsComments && active.includes("Social");
     let followers = [], socialLeads = [], following = [];
     if (canFollow && !problem && (!reached(result) || (live.length===2 && result.paths[b]?.length>=5))) {

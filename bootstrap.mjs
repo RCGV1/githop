@@ -1,6 +1,7 @@
 // Offline build only. Never accept event streams from visitors.
 import { createInterface } from "node:readline";
 import { verifiedDiscussions, verifiedThread } from "./server/growth.mjs";
+import {validLogin} from "./public/discovery.js";
 import { reachIndex } from "./server/reach.mjs";
 
 const lower = id => id.toLowerCase();
@@ -8,21 +9,50 @@ const positive = id => Number.isSafeInteger(id) && id > 0;
 
 export function archiveEvidence(event) {
   const {type,actor,org,repo,payload,created_at:date} = event ?? {};
-  if (event?.public !== true || !positive(repo?.id) || !positive(org?.id) ||
+  if (event?.public !== true || !positive(repo?.id) ||
       !/^[a-z0-9-]{1,39}\/[\w.-]{1,100}$/i.test(repo.name) ||
-      typeof org.login !== "string" || lower(org.login) !== lower(repo.name.split("/")[0]) ||
+      /^\.+$/.test(repo.name.split("/")[1]) ||
       !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(date) || !Number.isFinite(Date.parse(date)) ||
-      typeof actor?.login !== "string") return;
+      !validLogin(actor?.login) || !positive(actor.id)) return;
   const source = date.slice(0,13);
+  const ownerName=lower(repo.name.split("/")[0]);
+  if (org && (!positive(org.id) || typeof org.login!=="string" || lower(org.login)!==ownerName)) return;
+  if (type==="PullRequestReviewEvent") {
+    const pr=payload?.pull_request, review=payload?.review;
+    if (payload?.action!=="created" || !positive(pr?.id) || !positive(pr.number) ||
+        !positive(review?.id) || !["approved","changes_requested","commented"].includes(review.state) ||
+        !Number.isFinite(Date.parse(review.submitted_at)) || review.performed_via_github_app ||
+        pr.base?.repo?.private!==false || pr.base.repo.id!==repo.id || pr.base.repo.full_name!==repo.name ||
+        review.user?.id!==actor.id || review.user.login!==actor.login ||
+        ![pr.user,review.user].every(u=>u?.type==="User" && positive(u.id) && validLogin(u.login)) ||
+        pr.user.id===actor.id || lower(pr.user.login)===lower(actor.login)) return;
+    const path=repo.name+"/pull/"+pr.number, url=path+"#pullrequestreview-"+review.id;
+    if (pr.html_url!=="https://github.com/"+path || review.html_url!=="https://github.com/"+url ||
+        review.pull_request_url!=="https://api.github.com/repos/"+repo.name+"/pulls/"+pr.number) return;
+    return {source,ids:[pr.user.id,actor.id],edge:[pr.user.login,actor.login,"Reviews","Reviewed "+path,url]};
+  }
   let link;
   if (type === "IssueCommentEvent") {
     const {issue,comment} = payload ?? {};
     if (!positive(issue?.id) || !positive(issue.number) || !positive(comment?.id) ||
         comment.performed_via_github_app) return;
-    [link] = verifiedDiscussions(lower(org.login),[event]);
+    if (org) [link] = verifiedDiscussions(ownerName,[event]);
+    else {
+      // Personal repositories have no organization object. Verify the
+      // artifact directly without inferring a link to its repository owner.
+      if (payload.action!=="created" || comment.user?.id!==actor.id || comment.user.login!==actor.login ||
+          ![issue.user,comment.user].every(u=>u?.type==="User" && positive(u.id) && validLogin(u.login)) ||
+          issue.user.id===actor.id || lower(issue.user.login)===lower(actor.login)) return;
+      const kind=issue.pull_request?"pull":"issues",path=repo.name+"/"+kind+"/"+issue.number;
+      if (issue.html_url!=="https://github.com/"+path || comment.html_url!==issue.html_url+"#issuecomment-"+comment.id ||
+          comment.issue_url!=="https://api.github.com/repos/"+repo.name+"/issues/"+issue.number) return;
+      link={owner:issue.user.login,writer:actor.login,mode:issue.pull_request?"PRs":"Issues",
+        path,ids:[issue.user.id,actor.id,comment.id]};
+    }
   } else if (type === "PullRequestEvent" && payload?.action === "closed") {
     const pr = payload.pull_request;
-    if (!positive(pr?.number) || pr.merged_by?.id !== actor.id ||
+    if (!positive(pr?.number) || !positive(pr.id) || !positive(pr.user?.id) || !validLogin(pr.user.login) ||
+        !validLogin(pr.merged_by?.login) || pr.merged_by?.id !== actor.id ||
         pr.merged_by?.login !== actor.login || pr.base?.repo?.id !== repo.id ||
         typeof pr.base.repo.full_name !== "string" || typeof pr.html_url !== "string" ||
         !Number.isFinite(Date.parse(pr.merged_at))) return;
@@ -36,21 +66,23 @@ export function archiveEvidence(event) {
   return {edge,source,ids:ids.slice(0,2)};
 }
 
-// Retain one artifact per pair, preferring merges and then newer evidence.
+// Retain one artifact per pair, preferring co-authorship, then reviews or merges.
 // Drop handles associated with conflicting numeric IDs in the input.
 export async function bootstrap(profiles,legends,input,{
-  budget=240000, encode=profile=>profile, identities=new Map(), communities=false
+  budget=240000, encode=profile=>profile, identities=new Map(), communities=false, history=false
 }={}) {
-  const candidates = new Map();
-  let skipped=0;
+  const candidates = new Map(), attestations=new Map();
+  let skipped=0, records=0;
   for await (const line of createInterface({input})) {
-    if (!line.includes('"IssueCommentEvent"') && !line.includes('"PullRequestEvent"')) continue;
+    if (!/"(?:IssueComment|PullRequest|PullRequestReview|Push)Event"/.test(line)) continue;
+    records++;
     let event;
     try { event=JSON.parse(line); } catch {
-      if (++skipped>25) throw Error("Too many malformed archive records");
+      if (++skipped>25+(history?Math.floor(records/5000):0)) throw Error("Too many malformed archive records");
       continue;
     }
-    const item = archiveEvidence(event);
+    if (!history && (!event?.org || !["PullRequestEvent","IssueCommentEvent"].includes(event.type))) continue;
+    const item = event?.type==="PushEvent" ? reciprocalCommit(event,attestations) : archiveEvidence(event);
     if (!item) continue;
     const pair = item.edge.slice(0,2).map(lower);
     for (const [i,name] of pair.entries()) {
@@ -59,7 +91,7 @@ export async function bootstrap(profiles,legends,input,{
     }
     const key = pair.sort().join("/");
     const previous = candidates.get(key);
-    const rank = e => Number(e.edge[2] === "Reviews")+e.source+e.edge[4];
+    const rank = e => (e.edge[2]==="Coauthors"?2:Number(e.edge[2] === "Reviews"))+e.source+e.edge[4];
     if (!previous || rank(item) > rank(previous)) candidates.set(key,item);
     if (candidates.size > 100000) throw Error("Use a smaller batch of GH Archive hours");
   }
@@ -88,7 +120,7 @@ export async function bootstrap(profiles,legends,input,{
   if (communities) for (const profile of profiles) for (const edge of profile.edges) record(edge);
   const result = [];
   let remaining = budget-1;
-  for (let wave=0;wave<2;wave++) {
+  for (let wave=0;wave<(history?4:2);wave++) {
     const leads = [];
     for (const {key,a,b,item} of rows) {
       if (roots.has(a) === roots.has(b)) continue;
@@ -123,4 +155,31 @@ export async function bootstrap(profiles,legends,input,{
     }
   }
   return result;
+}
+
+// Only match independent pushes by both people in the same repository.
+// Plain names, arbitrary email addresses and one-sided trailers are ignored.
+function reciprocalCommit(e,seen) {
+  const {actor,repo,payload,created_at:date}=e;
+  if (e.public!==true || !positive(repo?.id) || payload?.repository_id!==repo.id ||
+      !/^[a-z0-9-]{1,39}\/[\w.-]{1,100}$/i.test(repo.name) || /^\.+$/.test(repo.name.split("/")[1]) ||
+      !positive(actor?.id) || !validLogin(actor.login) || !Array.isArray(payload.commits) ||
+      typeof date!=="string" || !Number.isFinite(Date.parse(date)) || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(date)) return;
+  for (const c of payload.commits) {
+    if (c?.distinct!==true || typeof c.author?.email!=="string" || !/^[a-f0-9]{40}$/.test(c.sha) || typeof c.message!=="string" ||
+        c.url!=="https://api.github.com/repos/"+repo.name+"/commits/"+c.sha ||
+        c.author.email.toLowerCase()!==actor.id+"+"+lower(actor.login)+"@users.noreply.github.com") continue;
+    const trailer=c.message.trim().split(/\r?\n\r?\n/).at(-1);
+    for (const [,id,name] of trailer.matchAll(/^Co-authored-by:[^<>\r\n]*<(\d+)\+([\w-]+)@users\.noreply\.github\.com>\s*$/gim)) {
+      if (!positive(Number(id)) || !validLogin(name) || lower(name)===lower(actor.login) || Number(id)===actor.id) continue;
+      const a=actor.id+"/"+lower(actor.login), b=id+"/"+lower(name), prefix=repo.id+"/"+repo.name+"/";
+      const other=seen.get(prefix+b+"/"+a);
+      if (other && other!==c.sha) {
+        const path=repo.name+"/commit/"+c.sha;
+        return {source:date.slice(0,13),ids:[actor.id,Number(id)],
+          edge:[actor.login,name,"Coauthors","Co-authored "+path,path]};
+      }
+      if (seen.size<100000) seen.set(prefix+a+"/"+b,c.sha);
+    }
+  }
 }

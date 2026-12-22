@@ -87,3 +87,48 @@ The two evaluation sets used disjoint accounts outside the curated base, excludi
 Of 1,109 accounts absent from the expanded graph and feed (`unseen`), 996 previously reached Linus and 1,012 did after expansion. For 353 people whose sampled work was entirely under project owners missing from the original graph's public discussion and merge links (`newOrgs`), the count rose from 304 to 308. The subsets overlap.
 
 No prior match disappeared. Fourteen routes shortened and sixteen lengthened. Browser reads fell from 5,625 to 5,436 overall, with ten accounts using more. Ranking the same additional input by the original collaborator rule produced identical route lengths and read counts, covering three fewer project owners. The evidence expansion explains the observed gain. These are historical results conditional on known reachability. They do not estimate the fraction of all GitHub users who can connect.
+
+## Historical work across public repositories
+
+The optional fourth input accepts raw GH Archive JSON lines. Pass it after the earlier three inputs to keep their selection stable. This stage is offline. It never sends hints to the service or reads the GitHub API.
+
+The following command reproduces the input order for the December 2026 expansion. Use a private scratch directory because the raw archive contains personal data. Remove the scratch files after building. Set `seed`, `extension` and `communities` to the existing uncompressed input paths first.
+
+```bash
+set -eo pipefail
+umask 077
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+for hour in 2025-06-11-12 2025-07-18-19 2025-08-26-14 2025-09-04-10 2025-09-17-18 2025-09-22-7 2025-09-09-15
+do
+  curl -fsS "https://data.gharchive.org/$hour.json.gz" | gzip -dc >> "$scratch/work.jsonl"
+done
+node build.mjs --bootstrap --extend "$extension" --communities "$communities" \
+  --history "$scratch/work.jsonl" < "$seed"
+```
+
+The importer checks distinct account IDs, repository identity, timestamps and artifact links. It accepts submitted approvals, changes requested and comments on PR reviews. A review links the reviewer to the PR author. A comment links the commenter to the thread author, including on a personal project. Neither implies a relationship with whoever owns the repository.
+
+A commit trailer alone proves nothing about the person named in it. The co-author rule requires both accounts to push different commits to the same repository, each naming the other in a trailer. Each push actor must match the numeric GitHub noreply author identity. These are corroborated public claims, not signed proof of authorship. Only the artifact link, handles and hour enter the archive. Commit messages, email addresses and numeric IDs stay out of the published data.
+
+This stage allows four passes, 100,000 candidate pairs and 600,000 additional bytes. It skips malformed records and aborts above 25 plus one per 5,000 candidate lines. The seven hours added 3,403 links across 600 project owners new to the archive and previously represented owners. That included 1,712 discussions, 1,393 reviews and 298 merges. No reciprocal commit qualified. The build skipped 70 malformed records. The archive grew from 5,497 to 8,900 links. The full graph grew by about 99 KB after gzip compression.
+
+## Measuring live coverage
+
+Keep two sample groups separate. Draw one from the public events feed without requiring collaboration. Draw the other from authors of recently updated public PRs with comments. A PR with a comment can still have only self-comments or automated responses. Exclude known test handles and automation, deduplicate across groups and order by a hash of the lowercase login before searching. Alternate groups under one hard request ceiling.
+
+Use a fresh browser discovery cache per person and graph version, with an identical shared feed and enabled modes. Reuse each public API response across both versions of that person's search. Count both the logical requests per version and actual GitHub requests including sampling. Record only aggregate outcomes, hop counts and incomplete searches. Keep the new sample independent of archive selection. Report successes over all attempted accounts in each group, including misses. A small sample from either feed does not estimate coverage of GitHop visitors.
+
+### Compressed input checksums
+
+SHA-256 digests for the seven GH Archive files follow.
+
+```text
+8d9ea83b035785ed52ab10a35c11fe7576ba35df18d858bc4c8e9066a3616180  2025-06-11-12.json.gz
+804f399d291c6201a33b3d4b9c333998988e5cff3248215fff275c43f7bec44a  2025-07-18-19.json.gz
+5843a903fdbb28f84fea48c35c5f5f7f7db316b9351a9aaef0535fa84649512f  2025-08-26-14.json.gz
+09e6acfabe45147a3d551c9d711eb67f20f8eb624c48c25b45939e6daa11c25f  2025-09-04-10.json.gz
+57fc6f0892b16d6786b670b1018ae0150ea7c57a7b716c3192901e541b3bc29e  2025-09-17-18.json.gz
+4490db7061085fb27f5e21a88b515547779d1f22e2eb70fd6d2621ba5bf8651a  2025-09-22-7.json.gz
+0c170e8701c70eccc161ba879f38257488952e955b3ccba00f00ffa0af8531d4  2025-09-09-15.json.gz
+```
