@@ -829,3 +829,45 @@ test("A second project and a directed lookup from the opposite end can shorten a
     assert.ok(!reads.includes("/repos/team/app/issues/2/comments"));
   }
 });
+
+test("Two unfamiliar endpoints extend directed follow pages within the fallback budget",async()=>{
+  for(const reverse of [false,true]){
+    const calls=[];
+    const api=createDiscovery({request:async url=>{
+      const {pathname:p}=new URL(url);
+      calls.push(p);
+      if(p==="/search/issues")return json({items:[]});
+      if(p==="/users/start/followers")return json([human("left")]);
+      if(p==="/users/end/following")return json([human("right")]);
+      if(p==="/users/left/"+(reverse?"following":"followers"))return json([human("middle")]);
+      if(p==="/users/right/following")return json([human("middle")]);
+      return json([]);
+    }});
+    const run=browserRoutes({base:[],legends:[],api});
+    const result=await run({a:"start",b:"end",enabled:modes});
+    assert.deepEqual(result.paths.end?.map(e=>e.to)??[],reverse?[]:["left","middle","right","end"]);
+    assert.ok(calls.length<=11);
+    assert.ok(!calls.includes("/users/left/following"));
+  }
+});
+
+test("A long path can use a directed shortcut without shared work and survives a failed probe",async()=>{
+  const chain=["left","one","two","three","right"];
+  const base=chain.slice(1).map((a,i)=>({a,groups:[],edges:[[chain[i],a,"Issues","work","org/project/issues/"+(i+1)]]}));
+  for(const offline of [false,true]){
+    let probes=0;
+    const api={
+      social:async id=>({edges:[id==="start"?["start","left","Social"]:["right","end","Social"]],groups:[]}),
+      comments:async()=>[],
+      boundary:async(id,start)=>{
+        probes++;
+        if(offline)throw Error("offline");
+        return start && id==="left"?[["left","right","Social"]]:[];
+      }
+    };
+    const run=browserRoutes({base,legends:[],api});
+    const r=await run({a:"start",b:"end",enabled:["Social","Issues"]});
+    assert.equal(r.paths.end.length,offline?6:3);
+    assert.equal(probes,1);
+  }
+});

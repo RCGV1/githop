@@ -444,7 +444,7 @@ export function browserRoutes({ base, legends, api }) {
     }
     const canFollow = b && needsComments && active.includes("Social");
     let followers = [], socialLeads = [], following = [];
-    if (canFollow && !problem && !reached(result)) {
+    if (canFollow && !problem && (!reached(result) || (live.length===2 && result.paths[b]?.length>=5))) {
       const start = profiles.find(p => p.a.toLowerCase() === source);
       followers = (start?.edges ?? [])
         .filter(([from,to,mode]) => mode === "Social" && from.toLowerCase() === source &&
@@ -466,13 +466,17 @@ export function browserRoutes({ base, legends, api }) {
         }
       }
     }
+    // Preserve one slot to extend the smaller, less indexed side when
+    // both endpoints have directed leads and work alone missed.
+    const twoSided = live.length===2 && followers.length && following.length &&
+      api.boundary && !spentRanking;
     // Roster overlap can connect both ends through a previously unknown member.
     // Only expand public memberships on a miss. Share the two-request
     // fallback budget with discussion lookups, even for two live endpoints.
     let merger, contactWork;
     if (b && !problem && !reached(result) && active.includes("Orgs") && api.publicMembers) {
       // Reserve a lookup for a known collaborator before trying a second roster.
-      const reserve = needsComments && neighbors.some(list => list.length) ? 1 : 0;
+      const reserve = twoSided || (needsComments && neighbors.some(list => list.length)) ? 1 : 0;
       const checked = new Set();
       const orgs = profiles.map(p => p.groups.filter(([mode]) => mode === "Orgs"));
       const groups = [0, 1].flatMap(i => orgs.map(list => list[i]));
@@ -507,7 +511,7 @@ export function browserRoutes({ base, legends, api }) {
 
       for (const id of choices) {
         if (!id || seen.has(id.toLowerCase())) continue;
-        if (!remaining) break;
+        if (!remaining || (remaining===1 && twoSided)) break;
         // Exchange the second contact and the final thread read for one
         // PR detail and one correctly directed page. Keep the first probe.
         if (b && live.length === 1 && remaining === 1 && id === choices[1] &&
@@ -533,6 +537,35 @@ export function browserRoutes({ base, legends, api }) {
           if (reached(result) && (!b || result.paths[b].length < detourHops)) break;
         } catch (err) {
           problem = err;
+          break;
+        }
+      }
+    }
+    if (twoSided && !problem && remaining && (!reached(result) ||
+        (result.paths[b].length>=5 && !shortcutContact(profiles,source,b.toLowerCase(),active)))) {
+      const sides=[{list:followers,start:true},{list:following,start:false}];
+      const rank=side=>side.list.filter(id=>indexed.has(id.toLowerCase())).length;
+      sides.sort((x,y)=>rank(x)-rank(y) || x.list.length-y.list.length);
+      for (const side of sides) {
+        // Keep a thread read when there is a discussion worth verifying.
+        if (!remaining && (spentRanking || threads.length)) break;
+        if (remaining) remaining--;
+        else spentRanking=true;
+        const peer=side.list.find(id=>!indexed.has(id.toLowerCase())) ?? side.list[0];
+        try {
+          ensure();
+          const edges=await api.boundary(peer,side.start);
+          ensure();
+          if (edges.length) {
+            profiles.push({a:peer,edges,groups:[]});
+            result=calculate();
+            if (reached(result)) break;
+          }
+        } catch (err) {
+          if (err.code==="cancel") throw err;
+          // A stale neighbor says nothing about either endpoint.
+          if (err.code==="missing") continue;
+          if (!reached(result)) problem=err;
           break;
         }
       }

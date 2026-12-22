@@ -1,14 +1,17 @@
 import {cleanup} from "./server/intake.mjs";
 import {apiPaths,serveApi} from "./server/endpoints.mjs";
-import {drainOne,publicGithub} from "./server/growth.mjs";
+import {drainOne,publicGithub,idleEnabled} from "./server/growth.mjs";
 import reach from "./dist/reach.json";
 
 // Visits and scheduled work share a single atomic D1 reservation.
 export default {
   async scheduled(event,env){
-    if(new Date(event.scheduledTime).getUTCMinutes()===0)await env.DB.prepare(cleanup).run();
-    if(env.GITHOP_VERIFY==="on")
-      await drainOne(env.DB,Date.now(),publicGithub(env),()=>reach);
+    const hourly=new Date(event.scheduledTime).getUTCMinutes()===0;
+    if(hourly)await env.DB.prepare(cleanup).run();
+    if(env.GITHOP_VERIFY==="on"){
+      const idle=hourly && idleEnabled(env);
+      await drainOne(env.DB,Date.now(),publicGithub(env),()=>reach,idle);
+    }
   },
   async fetch(req,env,ctx){
     const path=new URL(req.url).pathname;

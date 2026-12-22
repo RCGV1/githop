@@ -121,22 +121,27 @@ export async function learnedProfiles(db,now=Date.now()){
   // useful samples and keep each resource whole. Never page by visitor.
   for(const [category,limit] of [["discussion",384],["list",128]]){
     let remaining=category==="discussion"?640000:860000;
-    for(let offset=0;offset<limit;offset+=32){
-      const {results}=await db.prepare(`SELECT payload FROM org_samples
-        WHERE state='verified' AND category=? AND expires>?
-        ORDER BY expires DESC,gain DESC,rowid DESC LIMIT 32 OFFSET ?`)
-        .bind(category,day,offset).all();
-      for(const row of results){
-        const links=JSON.parse(row.payload);
-        // Public handles and paths are ASCII. Allow for profile wrappers,
-        // repeated labels and the second copy of the evidence URL.
-        const size=links.reduce((n,l)=>n+108+(l.owner?.length||0)*2+(l.writer?.length||0)*4+
-          (l.path?.length||0)*2+(l.org?.length||0)*2+(l.member?.length||0),0);
-        if(size>remaining)continue;
-        remaining-=size;
-        selected.push(...links);
+    // Fill leftover space only after serving user-triggered checks.
+    let slots=limit;
+    for(const source of [category,"idle-"+category]){
+      for(let offset=0;offset<limit && slots>0 && remaining>=128;offset+=32){
+        const {results}=await db.prepare(`SELECT payload FROM org_samples
+          WHERE state='verified' AND category=? AND expires>?
+          ORDER BY expires DESC,gain DESC,rowid DESC LIMIT 32 OFFSET ?`)
+          .bind(source,day,offset).all();
+        for(const row of results){
+          const links=JSON.parse(row.payload);
+          // Public handles and paths are ASCII. Allow for profile wrappers,
+          // repeated labels and the second copy of the evidence URL.
+          const size=links.reduce((n,l)=>n+108+(l.owner?.length||0)*2+(l.writer?.length||0)*4+
+            (l.path?.length||0)*2+(l.org?.length||0)*2+(l.member?.length||0),0);
+          if(size>remaining)continue;
+          remaining-=size;
+          selected.push(...links);
+          if(--slots===0)break;
+        }
+        if(results.length<32 || remaining<128)break;
       }
-      if(results.length<32 || remaining<128)break;
     }
   }
   return profilesFor(selected);
@@ -291,9 +296,32 @@ async function enqueue(db,org,day){
     WHERE org_samples.expires<=?`).bind(org,day+7,day,day).run();
 }
 
-// A single atomic D1 reservation protects the whole deployment. Idle days
-// run no jobs. A busy day can use at most 500 GitHub calls across isolates.
-export async function drainOne(db,now=Date.now(),request=fetch,reach=()=>({})){
+// Only the hourly OAuth-backed cron may choose an idle sample. Rotate
+// through the packaged index, never through visitor handles or search logs.
+export const idleLimit=36;
+export function idleEnabled(env) {
+  return env.GITHOP_VERIFY==="on" && env.GITHOP_IDLE!=="off" &&
+    !!env.GITHUB_OAUTH_CLIENT_ID && !!env.GITHUB_OAUTH_CLIENT_SECRET;
+}
+async function idleResource(db,base,now,day) {
+  const slot=Math.floor(now/3600000);
+  const follow=slot%2===1;
+  const prefix=follow?"user/":"members/";
+  const pool=[];
+  for(const key of Object.keys(base)){
+    if(!key.startsWith(prefix) || base[key][2]!==1)continue;
+    const name=key.slice(prefix.length);
+    if(publicName(name) && !excluded(name))pool.push(follow?"following/"+name:name);
+  }
+  if(!pool.length)return;
+  // A retry of the same hourly tick must not advance to a new resource.
+  const key=pool[Math.floor(slot/2)%pool.length];
+  const existing=await db.prepare("SELECT 1 FROM org_samples WHERE org=? AND expires>?").bind(key,day).first();
+  return existing ? undefined : key;
+}
+
+// Idle samples and real work share the same atomic reservation and backoff.
+export async function drainOne(db,now=Date.now(),request=fetch,reach=()=>({}),allowIdle=false){
   const day=Math.floor(now/dayMs);
   const budget=await db.prepare("SELECT day,used,next FROM org_budget WHERE slot=1").first();
   const left=dailyCalls-(budget?.day===day?budget.used:0);
@@ -301,20 +329,26 @@ export async function drainOne(db,now=Date.now(),request=fetch,reach=()=>({})){
   if(budget?.next>now)return budget.next;
   const {results}=await db.prepare("SELECT org,expires FROM org_samples WHERE state='pending' AND expires>? ORDER BY expires,random() LIMIT ?").bind(day,pendingLimit).all();
   const jobs=results.filter(row=>callCost(row.org)<=left);
-  if(!jobs.length)return;
+  const idle=!jobs.length;
+  // Never displace a waiting two-read job or take the final 100 reads.
+  if(idle && (!allowIdle || results.length || left<102))return;
   const date=new Date(now).toISOString().slice(0,10);
   const spent=await usage(db,date);
   // Only refresh useful evidence when there is real demand. Keep the old
   // evidence available until the replacement is verified or it expires.
-  if((spent.recheck??0)<targets.recheck){
+  if(idle && (spent.idle??0)>=idleLimit)return;
+  if(!idle && (spent.recheck??0)<targets.recheck){
     const stale=await db.prepare(`SELECT org,expires,1 AS refresh FROM org_samples
       WHERE state='verified' AND expires=? AND gain>0 ORDER BY gain DESC LIMIT 8`).bind(day+1).all();
     jobs.push(...stale.results);
   }
-  const view=await coverage(db,await reach(),now);
+  const baseIndex=await reach();
+  const seed=idle ? await idleResource(db,baseIndex,now,day) : undefined;
+  if(idle && (!seed || (spent.idle??0)+callCost(seed)>idleLimit))return;
+  const view=await coverage(db,baseIndex,now);
   const {index}=view;
   if(!view.gaps)view.gaps=disconnectedWork(view.profiles,index);
-  const {key,lane,refresh}=chooseJob(jobs,index,spent,day,left,view.gaps);
+  const {key,lane,refresh}=idle ? {key:seed,lane:"idle",refresh:false} : chooseJob(jobs,index,spent,day,left,view.gaps);
   const thread=threadKey(key), list=listKey(key);
   // Reserve both reads up front. On failure a crashed isolate may waste a
   // slot, but can never spend an unreserved call. Refund unused reads below.
@@ -387,19 +421,22 @@ export async function drainOne(db,now=Date.now(),request=fetch,reach=()=>({})){
     const state=links.length?"verified":"empty";
     const lifetime=links.length && !list ? 30 : 7;
     const gain=Math.round(estimatedGain(key,index)*links.length);
-    const writes=[db.prepare("UPDATE org_samples SET state=?,expires=?,payload=?,items=?,category=?,gain=? WHERE org=? AND state=?")
+    const writes=idle ? [db.prepare(`INSERT INTO org_samples(org,state,expires,payload,items,category,gain)
+      VALUES(?,?,?,?,?,?,0) ON CONFLICT(org) DO NOTHING`)
+      .bind(key,state,day+7,JSON.stringify(links),links.length,list?"idle-list":"idle-discussion")]
+      : [db.prepare("UPDATE org_samples SET state=?,expires=?,payload=?,items=?,category=?,gain=? WHERE org=? AND state=?")
       .bind(state,day+lifetime,JSON.stringify(links),links.length,list?"list":"discussion",gain,key,refresh?"verified":"pending")];
     const profiles=links.length ? view.profiles.concat(profilesFor(links)) : view.profiles;
     const updated=links.length ? extendReach(view.base,profiles) : index;
     const added=Object.keys(updated).filter(k=>updated[k][2] && !index[k]?.[2]).length;
     const done=await finish(outcome??state,added,writes);
-    const gaps = !list && !refresh && links.length && !added
+    const gaps = !idle && !list && !refresh && links.length && !added
       ? disconnectedWork(profiles,updated) : undefined;
     if(refresh)growthCache.delete(db);
     else if(links.length)growthCache.set(db,{...view,profiles,index:updated,gaps});
     // Expand at most one new collaborator per verified discussion sample.
     // Follow lists and rechecks cannot trigger more expansion.
-    if(!list && !refresh && added){
+    if(!idle && !list && !refresh && added){
       const candidates=new Map();
       for(const link of links)for(const name of [link.owner,link.writer]){
         const id=name.toLowerCase(), k="user/"+id;
@@ -442,5 +479,5 @@ export async function growthStatus(db,now=Date.now()){
 export async function growthMetrics(db,now=Date.now()){
   const {connected=0,...requests}=await usage(db,new Date(now).toISOString().slice(0,10));
   const total=Object.values(requests).reduce((a,b)=>a+b,0);
-  return {targets,requests,connected,connectedPerRequest:total?Number((connected/total).toFixed(3)):null};
+  return {targets,idleLimit,requests,connected,connectedPerRequest:total?Number((connected/total).toFixed(3)):null};
 }

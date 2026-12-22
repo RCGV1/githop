@@ -441,7 +441,7 @@ test("A verified merge unlocks another account and queues only one directed expa
   assert.equal(db.sql.prepare("SELECT org FROM org_samples WHERE state='pending'").get().org,"following/owner");
   await drainOne(db,day+60000,request,()=>index);
   assert.match(seen.at(-1),/users\/owner\/following/);
-  assert.deepEqual(await growthMetrics(db,day),{requests:{bridge:1,expand:2},targets,connected:2,connectedPerRequest:0.667});
+  assert.deepEqual(await growthMetrics(db,day),{requests:{bridge:1,expand:2},targets,idleLimit:36,connected:2,connectedPerRequest:0.667});
   assert.equal((await growthStatus(db,day)).pending,0);
   await drainOne(db,day+120000,request,()=>index);
   assert.equal(seen.length,3);
@@ -542,4 +542,70 @@ test("An isolated multi-person PR can expand once through the verified repositor
     assert.equal(status.pending,0);
     assert.equal(status.requestsToday,4);
   }
+});
+
+test("Idle verification shares real evidence without creating visitor events or recursive work",async()=>{
+  const db=store(), day=Date.UTC(2027,5,1), hour=3600000, calls=[];
+  const index={"members/team":[1,1,1],"user/author":[1,1,1]};
+  const request=url=>{
+    calls.push(url);
+    if(url.endsWith("/users/author"))return Response.json(person(1,"author"));
+    if(url.includes("/author/following?"))return Response.json([person(13,"neighbor"),{...person(15,"bot"),type:"Bot"}]);
+    return Response.json([discussion]);
+  };
+  const run=(now,idle=true)=>drainOne(db,now,request,()=>index,idle);
+  await run(day,false);
+  assert.equal(calls.length,0);
+  await Promise.all(Array.from({length:12},()=>run(day)));
+  await run(day+60000);
+  assert.deepEqual(calls,["https://api.github.com/orgs/team/events?per_page=100"]);
+  await run(day+hour);
+  assert.equal(calls.length,3);
+  assert.equal((await growthMetrics(db,day)).requests.idle,3);
+  assert.equal((await growthStatus(db,day)).pending,0);
+  assert.equal(db.sql.prepare("SELECT count(*) n FROM totals WHERE event NOT LIKE 'growth:%'").get().n,0);
+  const base=await learnedProfiles(db,day+hour);
+  assert.equal(base.flatMap(p=>p.edges).length,2);
+  const runSearch=browserRoutes({base,legends:[],api:{}});
+  const r=await runSearch({a:"neighbor",b:"peer",enabled:modes});
+  assert.deepEqual(r.paths.peer.map(e=>e.to),["author","peer"]);
+  assert.deepEqual(await learnedProfiles(db,day+7*86400000),[]);
+});
+
+test("Hourly samples leave capacity for demand, obey backoff and stop at 36 total reads",async()=>{
+  const db=store(), day=Date.UTC(2027,5,1), hour=3600000;
+  const index={};
+  for(let i=0;i<60;i++){
+    index["members/team"+i]=[1,1,1];
+    index["user/person"+i]=[1,1,1];
+  }
+  let calls=0;
+  const request=url=>{
+    calls++;
+    const match=url.match(/users\/(person\d+)$/);
+    return Response.json(match ? person(7,match[1]) : []);
+  };
+  for(let i=0;i<24;i++)await drainOne(db,day+hour*i,request,()=>index,true);
+  assert.equal(calls,36);
+  assert.equal((await growthStatus(db,day)).requestsToday,36);
+  const next=day+86400000;
+  db.sql.prepare("UPDATE org_budget SET used=400,day=?").run(next/86400000);
+  await drainOne(db,next,request,()=>index,true);
+  assert.equal(calls,36);
+  enqueue(db,"visitororg");
+  await drainOne(db,next+hour,url=>{
+    assert.match(url,/orgs\/visitororg\//);
+    return new Response(null,{status:429,headers:{"retry-after":"7400"}});
+  },()=>index,true);
+  assert.equal((await growthStatus(db,next+hour)).lastCheck,"rate-limited");
+  await drainOne(db,next+2*hour,request,()=>index,true);
+  assert.equal(calls,36);
+});
+
+test("Background jobs require enabled verification and both OAuth bindings",async()=>{
+  const {idleEnabled}=await import("./server/growth.mjs");
+  const env={GITHOP_VERIFY:"on",GITHUB_OAUTH_CLIENT_ID:"test",GITHUB_OAUTH_CLIENT_SECRET:"fixture"};
+  assert.ok(idleEnabled(env));
+  for(const key of Object.keys(env))assert.equal(idleEnabled({...env,[key]:""}),false);
+  assert.equal(idleEnabled({...env,GITHOP_IDLE:"off"}),false);
 });

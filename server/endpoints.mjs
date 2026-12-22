@@ -1,6 +1,6 @@
 import {connectors} from "./connectors.mjs";
 import {intake} from "./intake.mjs";
-import {suggestOrg,publicGithub,growthStatus,growthMetrics} from "./growth.mjs";
+import {suggestOrg,publicGithub,growthStatus,growthMetrics,idleEnabled} from "./growth.mjs";
 import {latestHop,hopFeed} from "./hop-sync.mjs";
 
 // Public responses have a fixed set of cache keys. Never cache visitor queries,
@@ -50,7 +50,7 @@ export async function serveApi(req,env,ctx,reach){
     if(search)return empty(400);
     if(path==="/hop-index")return json(await sharedRead("feed",60000,()=>hopFeed(env.DB)),300);
     if(path==="/hop-status")return json(await sharedRead("status",30000,async()=>JSON.stringify({
-      mode:env.GITHOP_VERIFY==="on"?"on-demand":"paused",snapshot:await latestHop(env.DB),growth:await growthStatus(env.DB),
+      mode:idleEnabled(env)?"on-demand+hourly":env.GITHOP_VERIFY==="on"?"on-demand":"paused",snapshot:await latestHop(env.DB),growth:await growthStatus(env.DB),
       scheduled:env.GITHOP_VERIFY==="on",allocation:await growthMetrics(env.DB)
     })),30);
     return empty(405);
