@@ -163,7 +163,7 @@ export function browserRoutes({ base, legends, api }) {
     }
     const comments = (...args) => optionalSearch(api.comments(...args), []);
     const sampleWork = (...args) => optionalSearch(api.commentSample(...args),
-      {edges:[],threads:[],authored:[],full:false});
+      {edges:[],threads:[],authored:[],full:false,unsearchable:true});
     function calculate() {
       const find = search(profiles.length || localWork.length ? [...base, ...profiles, ...localWork] : base, a, active);
       finalGraph = find;
@@ -307,8 +307,40 @@ export function browserRoutes({ base, legends, api }) {
     firstWork = endpointWork[0]?.sample;
     // A short connection through the work already returned needs no
     // speculative event read. Keep event discovery for misses and detours.
-    const early = !hit && b && needsComments && profiles.some(p=>p.edges.length) ? calculate() : null;
-    const short = !limitedSearch && early?.paths[b]?.length < detourHops;
+    let early = !hit && b && needsComments && profiles.some(p=>p.edges.length) ? calculate() : null;
+    let recovered = false;
+    let remaining = 2;
+    // Spend at most the two existing fallback slots, only for an endpoint
+    // whose account search GitHub explicitly rejected.
+    const restricted = endpointWork.find(w=>w.sample?.unsearchable);
+    if (restricted && b && !problem && !early?.paths[b] && api.publicThreads && api.participants) {
+      const {profile} = restricted;
+      try {
+        ensure();
+        remaining--;
+        const leads = await optionalSearch(api.publicThreads(profile.a), []);
+        ensure();
+        const lead = leads.filter(t => (t.count && active.includes(t.mode)) ||
+          (t.merged && active.includes("Reviews")))
+          .sort((x,y)=>Number(y.merged)-Number(x.merged) || y.count-x.count)[0];
+        if (lead) {
+          remaining--;
+          const merge = lead.merged && active.includes("Reviews") &&
+            (lead.count < 2 || !active.includes(lead.mode));
+          const edges = await api.participants(lead,merge);
+          ensure();
+          if (edges.length) {
+            profile.edges.push(...edges);
+            early = calculate();
+            recovered = !!early.paths[b];
+          }
+        }
+      } catch (err) {
+        if (err.code === "cancel") throw err;
+        problem = err;
+      }
+    }
+    const short = recovered || (!limitedSearch && early?.paths[b]?.length < detourHops);
     let codeChanged = false;
     for (const {profile,error} of endpointWork) {
       const id = profile.a;
@@ -360,7 +392,6 @@ export function browserRoutes({ base, legends, api }) {
     // Roster overlap can connect both ends through a previously unknown member.
     // Only expand public memberships on a miss. Share the two-request
     // fallback budget with discussion lookups, even for two live endpoints.
-    let remaining = 2;
     let merger, contactWork;
     if (b && !problem && !reached(result) && active.includes("Orgs") && api.publicMembers) {
       // Reserve a lookup for a known collaborator before trying a second roster.

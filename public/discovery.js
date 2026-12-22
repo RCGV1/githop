@@ -215,6 +215,18 @@ export function createDiscovery({
       return data.items.map(thread).filter(t => t && key(t.owner) === key(id) && (t.merged || t.count));
     });
   }
+  // Text matches only locate public threads. Require GitHub's author field
+  // and a separate participant read before making any connection.
+  function publicThreads(id) {
+    check(id);
+    return queue("publicThreads/"+key(id), async () => {
+      const params = new URLSearchParams({q:'"'+key(id)+'" in:body,comments is:public',per_page:100});
+      const data = await get("search/issues?" + params);
+      if (!Array.isArray(data.items) || data.incomplete_results)
+        throw new ServiceError("Incomplete public thread search.", "partial");
+      return data.items.map(thread).filter(t => t && key(t.owner) === key(id) && (t.count || t.merged));
+    });
+  }
   function participants(t, merge) {
     const {owner, project, number, path, mode} = t;
     const base = "repos/" + project + "/";
@@ -474,5 +486,5 @@ export function createDiscovery({
       return people.map(account).filter(Boolean);
     });
   }
-  return { cachedWork, commentSample, authored, participants, boundary, cachedEndpoint, social, recheckFollowers, comments, code, publicMembers, pickFollower, cachedFollowerWork };
+  return { cachedWork, commentSample, authored, publicThreads, participants, boundary, cachedEndpoint, social, recheckFollowers, comments, code, publicMembers, pickFollower, cachedFollowerWork };
 }

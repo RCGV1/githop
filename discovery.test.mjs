@@ -688,18 +688,19 @@ test("An unsearchable account still gets an events check and a partial miss can 
   let available=false;
   const run=create(createDiscovery({request:async url=>{
     calls.push(new URL(url).pathname);
+    if(new URL(url).searchParams.get("q")?.startsWith('"'))return json({items:[]});
     if(url.includes("/search/issues")) return available ? json({items:[issue("legend")]}) : unavailableSearch();
     return json([]);
   }}));
   const first=await run({...search,b:"legend"});
   assert.equal(first.paths.legend,null);
   assert.ok(first.partial && first.limitedSearch);
-  assert.deepEqual(calls,["/users/visitor/followers","/users/visitor/orgs","/search/issues","/users/visitor/events/public"]);
+  assert.deepEqual(calls,["/users/visitor/followers","/users/visitor/orgs","/search/issues","/search/issues","/users/visitor/events/public"]);
   available=true;
   const next=await run({...search,b:"legend"});
   assert.equal(next.paths.legend.length,1);
   assert.equal(next.partial,undefined);
-  assert.equal(calls.length,5);
+  assert.equal(calls.length,6);
 });
 
 test("A rejected collaborator query leaves other valid bridges available",async()=>{
@@ -754,4 +755,33 @@ test("A private discussion search can still connect through a public organizatio
   const result=await run({...search,b:"legend"});
   assert.equal(result.paths.legend[0].m,"Orgs");
   assert.ok(result.partial && result.limitedSearch);
+});
+
+test("Restricted search uses verified public authorship and replies in either direction",async()=>{
+  for (const reverse of [false,true]) for (const evidence of ["reply","mention","wrong-thread"]) {
+    const calls=[];
+    const api=createDiscovery({request:async url=>{
+      const {pathname,searchParams}=new URL(url);
+      calls.push(pathname);
+      if(pathname==="/search/issues") {
+        if(!searchParams.get("q").startsWith('"')) return unavailableSearch();
+        assert.equal(searchParams.get("q"),'"visitor" in:body,comments is:public');
+        const noise={...issue("legend",9),comments:100,body:"@visitor"};
+        const lead={user:human("Visitor"),html_url:"https://github.com/example/code/pull/4",
+          comments:5,pull_request:{merged_at:"2026-01-01"}};
+        return json({items:evidence==="mention"?[noise]:[noise,{...issue("Visitor"),comments:5},lead]});
+      }
+      if(pathname==="/repos/example/code/issues/4/comments")return json([{
+        user:human("peer"),id:8,issue_url:"https://api.github.com/repos/example/code/issues/4",
+        html_url:"https://github.com/example/code/pull/"+(evidence==="reply"?4:5)+"#issuecomment-8"
+      }]);
+      return json([]);
+    }});
+    const run=browserRoutes({base:[{a:"peer",edges:[["peer","legend","Issues","work","org/code/issues/7"]],groups:[]}],legends:[["legend"]],api});
+    const [a,b]=reverse?["legend","visitor"]:["visitor","legend"];
+    const result=await run({a,b,enabled:modes});
+    assert.deepEqual(result.paths[b]?.map(s=>s.to.toLowerCase())??[],evidence==="reply"?["peer",b]:[]);
+    assert.ok(calls.length<=6);
+    assert.equal(calls.filter(p=>p==="/search/issues").length,2);
+  }
 });

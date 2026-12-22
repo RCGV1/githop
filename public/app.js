@@ -516,7 +516,7 @@ function show(path, guess, switching = false) {
   if (!path) {
     showForm();
     const hint = data.limitedSearch
-      ? "GitHub couldn’t search some discussions. Activity may be private. We didn’t find a route in the public data available."
+      ? "We found only part of the public activity. Try a teammate or someone you’ve worked with."
       : data.noPublicOrgs
       ? "We didn’t find a public route yet. Try someone you’ve worked with, or pick another developer below."
       : "Try a teammate or pick another developer below. A new pull request could open your next path.";
@@ -555,9 +555,7 @@ function show(path, guess, switching = false) {
     hops(path.length) +
     "</em> to " + esc(display(target)) + "</h2>" +
     (message ? "<p>" + message + "</p>" : "") +
-    (data.limitedSearch
-      ? "<p>GitHub couldn’t search some discussions. This route uses the public evidence available.</p>"
-      : data.partial
+    (data.partial && !data.limitedSearch
       ? "<p>GitHub returned only part of the activity.</p>"
       : "") +
     '<div class="resultActions">' +
