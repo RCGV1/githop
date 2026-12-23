@@ -570,7 +570,12 @@ export function browserRoutes({ base, legends, api }) {
           if (api.commentSample && live.length === 1 && choices.length === 1 && !socialLeads.length &&
               firstWork?.authored && !firstWork.full && !firstWork.authored.length && !threads.length)
             contactWork = await sampleWork(id,"comments",true);
-          const edges = contactWork?.edges ?? await comments(id, "comments");
+          // With one work contact, retain the endpoint's thread lookup
+          // and trade the contact search for a directed page.
+          const useFollow=live.length===1 && api.boundary && active.includes("Social") &&
+            !socialLeads.length && choices.length===1 && threads.some(t=>active.includes(t.mode)) && !contactWork;
+          const edges = useFollow ? await api.boundary(id,live[0].toLowerCase()===source) :
+            contactWork?.edges ?? await comments(id, "comments");
           ensure();
           profiles.push({ a: id, edges, groups: [] });
           result = calculate();

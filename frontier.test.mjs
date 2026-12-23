@@ -304,3 +304,22 @@ test("A warm learned path skips extra endpoint requests on reload",async()=>{
   assert.equal(result.paths.bob.length,5);
   assert.equal(calls,0);
 });
+test("A lone discussion contact bridges through followers or following within the work budget",async()=>{
+  for(const reverse of [false,true]){
+    const calls=[];
+    const api=createDiscovery({request:async url=>{
+      const {pathname,searchParams}=new URL(url);
+      calls.push(pathname);
+      if(pathname==="/search/issues"){
+        assert.match(searchParams.get("q"),/^commenter:alice /);
+        return Response.json({items:[{comments:4,user:person("peer"),html_url:"https://github.com/org/project/issues/1"}]});
+      }
+      if(pathname==="/users/peer/"+(reverse?"following":"followers"))return Response.json([person("bob")]);
+      return Response.json([]);
+    }});
+    const [a,b]=reverse?["bob","alice"]:["alice","bob"];
+    const result=await runWith(api,[],[["bob"]])({a,b,enabled:modes});
+    assert.deepEqual(result.paths[b]?.map(s=>s.to),["peer",b]);
+    assert.equal(calls.length,5);
+  }
+});
