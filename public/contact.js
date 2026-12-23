@@ -21,7 +21,7 @@ function preference() {
 opt.onclick = () => {
   if (localStorage.getItem("githop.optout"))
     localStorage.removeItem("githop.optout");
-  else { localStorage.setItem("githop.optout", "1"); localStorage.removeItem("githop.countConnectors"); }
+  else { localStorage.setItem("githop.optout", "1"); localStorage.removeItem("githop.countConnectors"); localStorage.removeItem("githop.lastActiveDay"); }
   preference();
 };
 preference();

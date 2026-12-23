@@ -29,6 +29,7 @@ export function guide(source, githubUrl = "") {
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml"><title>How GitHop finds a path · GitHop</title>
 <script src="/theme.js"></script>
+<script type="module" src="/metrics.js"></script>
 <link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/algorithm.css">
 </head><body class="home">
 ${header}

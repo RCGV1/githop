@@ -1,3 +1,4 @@
+import {automated} from "../public/audience.js";
 import {connectors} from "./connectors.mjs";
 import {intake} from "./intake.mjs";
 import {suggestOrg,publicGithub,growthStatus,growthMetrics,idleEnabled} from "./growth.mjs";
@@ -22,6 +23,14 @@ function busy(route,max){
   return ++state.used>max;
 }
 export const apiPaths=new Set(["/connectors","/events","/inquiries","/project-hint","/hop-status","/hop-index"]);
+// Discard old clients, link previews and known automation. Cloudflare bot
+// signals are optional. Never persist agent strings, scores or request IPs.
+function engagedBrowser(req){
+  const h=req.headers, ua=h.get("user-agent"), bot=req.cf?.botManagement;
+  return h.get("x-githop-activity")==="2" && h.get("sec-fetch-site")==="same-origin" &&
+    !!ua && !automated(ua) && !bot?.verifiedBot && !(bot?.score>=1 && bot.score<30) &&
+    !/prefetch|prerender/i.test([h.get("purpose"),h.get("sec-purpose")].join(" "));
+}
 export async function serveApi(req,env,ctx,reach){
   const {origin,pathname:path,search,searchParams}=new URL(req.url);
   const empty=status=>new Response(null,{status});
@@ -68,6 +77,7 @@ export async function serveApi(req,env,ctx,reach){
   const ceiling={"/inquiries":30,"/events":6000,"/connectors":6000,"/project-hint":600}[path];
   if(busy(path,ceiling))return limited();
   if(path==="/project-hint" && env.GITHOP_VERIFY!=="on")return empty(204);
+  const count=path!=="/events" || engagedBrowser(req);
   // Bound actual bytes even on transports that do not enforce Content-Length.
   const reader=req.body.getReader(), bytes=new Uint8Array(length);
   let used=0;
@@ -87,5 +97,10 @@ export async function serveApi(req,env,ctx,reach){
     return suggestOrg(req,env.DB,ctx,publicGithub(env),reach);
   }
   if(path==="/connectors")return connectors(req,env.DB);
-  return empty(await intake(path,await req.text(),(q,args)=>env.DB.prepare(q).bind(...args).run()));
+  return empty(await intake(path,await req.text(),(q,args)=>{
+    if(!count)return;
+    // Keep filtered counts separate from historical, unfiltered totals.
+    if(path==="/events")args[0]="v2:"+args[0];
+    return env.DB.prepare(q).bind(...args).run();
+  }));
 }

@@ -64,9 +64,10 @@ test("well formed events reach D1 once",async()=>{
   const DB={prepare:()=>({bind:(...args)=>({run:()=>writes.push(args)})})};
   const body=JSON.stringify({event:"home"});
   const response=await serveApi(new Request(site+"/events",{method:"POST",body,headers:{
-    origin:site,"content-type":"application/json","content-length":String(body.length)}}),{DB});
+    origin:site,"content-type":"application/json","content-length":String(body.length),
+    "sec-fetch-site":"same-origin","user-agent":"Mozilla/5.0","x-githop-activity":"2"}}),{DB});
   assert.equal(response.status,204);
-  assert.deepEqual(writes,[["home"]]);
+  assert.deepEqual(writes,[["v2:home"]]);
 });
 
 test("all API paths reach the Worker before the static 404 fallback",async()=>{
@@ -78,4 +79,28 @@ test("all API paths reach the Worker before the static 404 fallback",async()=>{
   const page=await readFile(new URL("./public/404.html",import.meta.url),"utf8");
   assert.match(page,/href="\/"/);
   assert.doesNotMatch(page,/metrics\.js|app\.js/);
+});
+
+test("Audience reports ignore automation, old clients, previews and opt-outs without recording identifiers",async()=>{
+  const writes=[];
+  const DB={prepare:()=>({bind:(...args)=>({run:()=>writes.push(args)})})};
+  async function report(event,extra={},botManagement){
+    const body=JSON.stringify({event});
+    const req=new Request(site+"/events",{method:"POST",body,headers:{
+      origin:site,"content-type":"application/json","content-length":String(body.length),
+      "sec-fetch-site":"same-origin","user-agent":"Mozilla/5.0","x-githop-activity":"2",...extra}});
+    req.cf={botManagement};
+    return (await serveApi(req,{DB})).status;
+  }
+  for(const headers of [{"user-agent":"Googlebot"},{"user-agent":"HeadlessChrome"},
+      {"sec-fetch-site":"none"},{"x-githop-activity":""},{purpose:"prefetch"},
+      {"sec-gpc":"1"},{dnt:"1"}])assert.equal(await report("home",headers),204);
+  for(const bot of [{verifiedBot:true},{score:10}])await report("visitor:new:github",{},bot);
+  assert.deepEqual(writes,[]);
+  assert.equal(await report("visitor:return:github.com/path"),400);
+  for(const event of ["visitor:new:github","visitor:return:direct","share_native","share_copy_image",
+      "share_copy_text","share_download_start","share_x_open","invite_native","invite_copy"]){
+    assert.equal(await report(event),204);
+    assert.deepEqual(writes.at(-1),["v2:"+event]);
+  }
 });

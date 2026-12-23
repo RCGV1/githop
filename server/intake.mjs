@@ -1,3 +1,4 @@
+import {sources} from "../public/audience.js";
 const events = new Set([
   "home",
   ...Array.from({length:32},(_,i)=>["sponsor_view:"+(i+1),"sponsor_click:"+(i+1)]).flat(),
@@ -7,7 +8,9 @@ const events = new Set([
   "route:cache:0",
   ...Array.from({length:21}, (_,i) => "route:miss:"+i),
   ...Array.from({length:20}, (_,i) => "route:found:"+(i+1)),
-  "share_open",
+  "share_open","share_native","share_copy_image","share_copy_text",
+  "share_download_start","share_x_open","invite_copy","invite_native",
+  ...sources.flatMap(source=>["visitor:new:"+source,"visitor:return:"+source]),
   "empty",
   "issue_open",
   "contact_open",

@@ -1,7 +1,7 @@
+import {excludedBrowser} from "./metrics.js";
 const $ = id => document.getElementById(id);
 const preference = "githop.countConnectors";
-const blocked = () => navigator.globalPrivacyControl || navigator.doNotTrack === "1" ||
-  localStorage.getItem("githop.optout");
+const blocked = excludedBrowser;
 const enabled = () => !blocked() && localStorage.getItem(preference) !== "0";
 const pending = new Set();
 // Only public leads, held in this tab. Neither the counts nor the outcome

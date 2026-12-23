@@ -123,6 +123,7 @@ async function loadLegends() {
 async function copy(button, text) {
   try {
     await navigator.clipboard.writeText(text);
+    track("invite_copy");
     button.textContent = "Copied ✓";
   } catch {
     prompt("Copy this", text);
@@ -226,7 +227,7 @@ function invite(me) {
     '<button id="copyInvite">Copy invite link</button></div>');
   $("copyInvite").onclick = () => copy($("copyInvite"), url);
   if ($("sendInvite")) $("sendInvite").onclick = () =>
-    navigator.share({text, url}).catch((e) => {
+    navigator.share({text, url}).then(()=>track("invite_native")).catch((e) => {
       if (e.name !== "AbortError") $("copyInvite").focus();
     });
 }
@@ -720,6 +721,7 @@ function share(path) {
     const filename = "GitHop-" + data.a + "-" + target + "-" + design + (guessing ? "-guess" : "") + ".png";
     return new File([await png.get()], filename, {type:"image/png"});
   }
+  $("postX").onclick = () => track("share_x_open");
   save.onclick = async () => {
     try {
       const image = await file();
@@ -727,6 +729,7 @@ function share(path) {
       a.download = image.name;
       a.href = URL.createObjectURL(image);
       a.click();
+      track("share_download_start");
       setTimeout(() => URL.revokeObjectURL(a.href), 30000);
     } catch { png.reset(); notice("Couldn’t save the PNG. Try copying the link."); }
   };
@@ -739,9 +742,14 @@ function share(path) {
         const image = await file().catch(() => null);
         if (!active()) return;
         const card = {files:[image], text};
-        if (image && navigator.canShare(card)) return await navigator.share(card);
+        if (image && navigator.canShare(card)) {
+          await navigator.share(card);
+          track("share_native");
+          return;
+        }
       }
       await navigator.share(payload);
+      track("share_native");
     } catch (error) {
       if (error.name !== "AbortError") notice("Sharing unavailable. Try Copy link.");
     }
@@ -749,12 +757,14 @@ function share(path) {
   if (canCopy) $("imageCopy").onclick = async () => {
     try {
       await navigator.clipboard.write([new ClipboardItem({ "image/png":png.get() })]);
+      track("share_copy_image");
       notice("Image copied");
     } catch { notice("Can’t copy the image. Use PNG to save it."); }
   };
   async function copyText(text, label) {
     try {
       await navigator.clipboard.writeText(text);
+      track("share_copy_text");
       notice(label);
     } catch { prompt("Copy this", text); }
   }
