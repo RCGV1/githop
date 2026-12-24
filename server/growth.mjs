@@ -119,28 +119,41 @@ export async function learnedProfiles(db,now=Date.now()){
   const selected=[];
   // Limit both D1 response size and browser graph growth. Favor recent,
   // useful samples and keep each resource whole. Never page by visitor.
-  for(const [category,limit] of [["discussion",384],["list",128]]){
+  for(const [category,limit] of [["discussion",384],["list",256]]){
     let remaining=category==="discussion"?640000:860000;
     // Fill leftover space only after serving user-triggered checks.
     let slots=limit;
+    const included=new Set();
     for(const source of [category,"idle-"+category]){
-      for(let offset=0;offset<limit && slots>0 && remaining>=128;offset+=32){
+      for(let offset=0;offset<limit && slots>0 && remaining>=128;offset+=64){
         const {results}=await db.prepare(`SELECT payload FROM org_samples
           WHERE state='verified' AND category=? AND expires>?
-          ORDER BY expires DESC,gain DESC,rowid DESC LIMIT 32 OFFSET ?`)
+          ORDER BY expires DESC,gain DESC,rowid DESC LIMIT 64 OFFSET ?`)
           .bind(source,day,offset).all();
         for(const row of results){
           const links=JSON.parse(row.payload);
-          // Public handles and paths are ASCII. Allow for profile wrappers,
-          // repeated labels and the second copy of the evidence URL.
-          const size=links.reduce((n,l)=>n+108+(l.owner?.length||0)*2+(l.writer?.length||0)*4+
-            (l.path?.length||0)*2+(l.org?.length||0)*2+(l.member?.length||0),0);
+          // Each account gets one wrapper across all selected lists.
+          // Reserve the punctuation and labels plus every occurrence of
+          // each ASCII handle. Only charge for a wrapper after admission.
+          const added=new Set();
+          let size=0;
+          for(const l of links){
+            const name=l.member ?? l.writer;
+            if(!included.has(name) && !added.has(name)){
+              added.add(name);
+              size+=52+name.length;
+            }
+            if(l.mode==="Social")size+=48+2*l.owner.length+3*l.writer.length;
+            else if(l.mode==="Orgs")size+=30+2*l.org.length;
+            else size+=108+2*l.owner.length+4*l.writer.length+2*l.path.length;
+          }
           if(size>remaining)continue;
+          for(const name of added)included.add(name);
           remaining-=size;
           selected.push(...links);
           if(--slots===0)break;
         }
-        if(results.length<32 || remaining<128)break;
+        if(results.length<64 || remaining<128)break;
       }
     }
   }

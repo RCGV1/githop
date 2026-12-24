@@ -266,7 +266,7 @@ async function run(value, guess = null, via = "", legend = null) {
     const selected = chosen || paths[0];
     $("results").inert = false;
     show(selected, guess, !!legend);
-    track(searchEvent(!!selected, result.githubRequests, result.precomputed));
+    track(searchEvent(!!selected, result.githubRequests, result.precomputed, result.missReason));
     if (!openedResult && result.communityEligible) {
       countPath(selected);
       if (!legend) suggestProject(result.resourceHints ?? result.orgHints, !selected && !result.partial);

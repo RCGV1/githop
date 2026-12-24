@@ -871,3 +871,28 @@ test("A long path can use a directed shortcut without shared work and survives a
     assert.equal(probes,1);
   }
 });
+
+test("a cached empty legend search can pick up a newly cached file without GitHub",async()=>{
+  const entries=[];
+  let calls=0;
+  const api=createDiscovery({cache:{get:async()=>undefined,set:async()=>{},workEntries:async()=>entries},request:async()=>{
+    calls++;return Response.json([]);
+  }});
+  const group=["Files","project/source/main.c","project/source/pull/1/files"];
+  const run=browserRoutes({base:[{a:"legend",edges:[],groups:[group]}],legends:[["legend"]],api});
+  const query={a:"visitor",b:"legend",enabled:["Files"]};
+  assert.equal((await run(query)).paths.legend,null);
+  const before=calls;
+  assert.equal((await run(query)).replayedMiss,true);
+  entries.push(["code2/visitor",{until:Date.now()+7*3600000,value:{a:"visitor",edges:[],groups:[group]}}]);
+  assert.equal((await run(query)).paths.legend[0].m,"Files");
+  assert.equal(calls,before);
+});
+
+test("a missing featured pair still checks cached public evidence",async()=>{
+  const run=browserRoutes({base:[],legends:[["first"],["second"]],api:{
+    cachedWork:async()=>[{a:"first",edges:[["first","second","Reviews","Merged project/repo/pull/1","project/repo/pull/1"]],groups:[]}]
+  }});
+  const result=await run({a:"first",b:"second",enabled:["Reviews"]});
+  assert.equal(result.paths.second.length,1);
+});

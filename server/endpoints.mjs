@@ -57,7 +57,18 @@ export async function serveApi(req,env,ctx,reach){
       return json(rows,120);
     }
     if(search)return empty(400);
-    if(path==="/hop-index")return json(await sharedRead("feed",60000,()=>hopFeed(env.DB)),300);
+    if(path==="/hop-index"){
+      try {
+        // A browser may cancel its 2.5s request while another still needs
+        // the shared D1 result. Keep the originating read alive until settled.
+        const pending=sharedRead("feed",60000,()=>hopFeed(env.DB));
+        ctx?.waitUntil?.(pending.catch(()=>{}));
+        return json(await pending,300);
+      } catch {
+        // Never let a transient D1 error turn into a cached empty graph.
+        return new Response(null,{status:503,headers:{"Cache-Control":"no-store","Retry-After":"1"}});
+      }
+    }
     if(path==="/hop-status")return json(await sharedRead("status",30000,async()=>JSON.stringify({
       mode:idleEnabled(env)?"on-demand+background":env.GITHOP_VERIFY==="on"?"on-demand":"paused",snapshot:await latestHop(env.DB),growth:await growthStatus(env.DB),
       scheduled:env.GITHOP_VERIFY==="on",allocation:await growthMetrics(env.DB)

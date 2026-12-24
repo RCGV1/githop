@@ -104,3 +104,15 @@ test("Audience reports ignore automation, old clients, previews and opt-outs wit
     assert.deepEqual(writes.at(-1),["v2:"+event]);
   }
 });
+
+test("a failed D1 feed is not cached and the next read recovers",async()=>{
+  let fail=true;
+  const DB={prepare(){return {first(){if(fail)throw Error("storage");return null},
+    bind(){return {all:()=>({results:[]})}}}}};
+  const read=()=>serveApi(new Request(site+"/hop-index"),{DB});
+  const first=await read();
+  assert.equal(first.status,503);
+  assert.equal(first.headers.get("cache-control"),"no-store");
+  fail=false;
+  assert.equal((await read()).status,200);
+});

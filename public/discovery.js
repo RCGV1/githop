@@ -307,12 +307,24 @@ export function createDiscovery({
       if (!Array.isArray(edges)) continue;
       const work = edges.filter(e => Array.isArray(e) && validLogin(e[0]) &&
         validLogin(e[1]) && ["PRs","Issues","Reviews"].includes(e[2]));
-      if (work.length) profiles.push({a:work[0][0],edges:work,groups:[]});
+      // Files belong to the PR author, even when the edge starts at
+      // someone else or there was no eligible merger.
+      const id=item.value?.a;
+      const groups=name.startsWith("code2/") && validLogin(id) && name==="code2/"+key(id) &&
+        Array.isArray(item.value?.groups) ? item.value.groups.filter(g=>Array.isArray(g) &&
+          g[0]==="Files" && typeof g[1]==="string" && typeof g[2]==="string") : [];
+      if (work.length || groups.length) profiles.push({a:groups.length?id:work[0][0],edges:work,groups});
     }
     return profiles;
   }
   async function cachedWork() {
-    return localProfiles(new Map([...(await cache?.workEntries?.() ?? []), ...memory]));
+    const entries=new Map(memory);
+    for(const [k,item] of await cache?.workEntries?.() ?? []){
+      const local=entries.get(k);
+      if(!local || item.until>local.until || (item.until===local.until &&
+          (item.value?.followersChecked??0)>(local.value?.followersChecked??0))) entries.set(k,item);
+    }
+    return localProfiles(entries);
   }
   async function cachedEndpoint(id) {
     const entries = ["profile","updated","comments","code2","first","last","orgs"].map(k=>k+"/"+key(id));
@@ -322,9 +334,6 @@ export function createDiscovery({
     const samples=new Map(entries.map(k=>[k,memory.get(k) ?? stored[missing.indexOf(k)]]));
     const local=localProfiles(samples);
     const edges=local.flatMap(p=>p.edges), groups=local.flatMap(p=>p.groups);
-    const code=samples.get("code2/"+key(id));
-    if(code?.until>now() && !code.missing && Array.isArray(code.value?.groups))
-      groups.push(...code.value.groups.filter(g=>g[0]==="Files"));
     return {a:id,edges,groups};
   }
   async function organizations(id) {

@@ -23,7 +23,11 @@ export async function lookup(a, b, serial, progress) {
       const response = await fetch(
         "/featured/" + a.toLowerCase() + ".json?linus=6",
       );
-      if (response.ok) return response.json();
+      if (response.ok) {
+        const result = await response.json();
+        // An empty packaged route says nothing about newer verified edges.
+        if (result.paths?.torvalds) return result;
+      }
     }
   }
   if (serial !== latest) throw Error("Cancelled");

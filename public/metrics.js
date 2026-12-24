@@ -63,9 +63,12 @@ export function track(event) {
 
 // Static featured routes bypass the worker. Only worker results have a count.
 // Bound the histogram even if a future discovery strategy changes its ceiling.
-export function searchEvent(found, githubRequests, precomputed = false) {
+export function searchEvent(found, githubRequests, precomputed = false, reason) {
   const calls = Math.min(20, githubRequests ?? 0);
-  if (!found) return "route:miss:" + calls;
+  if (!found) {
+    if (githubRequests === undefined) return "route:miss:unknown";
+    return "route:miss:" + calls + (reason ? ":" + reason : "");
+  }
   if (calls) return "route:found:" + calls;
   return precomputed || githubRequests === undefined ? "route:index:0" : "route:cache:0";
 }

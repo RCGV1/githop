@@ -132,6 +132,7 @@ export function browserRoutes({ base, legends, api }) {
     { a, b, enabled },
     progress = () => {},
     current = () => true,
+    recoverIndex,
   ) {
     if (isGhost(a) || isGhost(b))
       throw new ServiceError(
@@ -154,10 +155,7 @@ export function browserRoutes({ base, legends, api }) {
     const key = source + ":" + active.join(",");
     const isLegend = b && featured.has(b.toLowerCase());
     if (ready && (ready.key !== key || ready.until <= Date.now())) ready = undefined;
-    if (isLegend && ready?.emptyUntil > Date.now() && b.toLowerCase() !== source) {
-      return { a, paths: { [b]: null }, progress: ready.progress, distances: ready.distances,
-        communityEligible: !featured.has(source), ...(ready.noPublicOrgs !== undefined ? { noPublicOrgs: ready.noPublicOrgs } : {}) };
-    }
+    const recentMiss = isLegend && ready?.emptyUntil > Date.now() && b.toLowerCase() !== source;
     if (isLegend && ready?.options.has(b)) {
       const [path, ...alternatives] = ready.options.get(b);
       return { a, paths: { [b]: path }, ...(alternatives.length ? { alternatives } : {}),
@@ -191,8 +189,8 @@ export function browserRoutes({ base, legends, api }) {
     const comments = (...args) => optionalSearch(api.comments(...args), []);
     const sampleWork = (...args) => optionalSearch(api.commentSample(...args),
       {edges:[],threads:[],authored:[],full:false,unsearchable:true});
-    function calculate() {
-      const find = search(profiles.length || localWork.length ? [...base, ...profiles, ...localWork] : base, a, active);
+    function calculate(graphBase=base) {
+      const find = search(profiles.length || localWork.length ? [...graphBase, ...profiles, ...localWork] : graphBase, a, active);
       finalGraph = find;
       if (b) {
         const [path = null, ...alternatives] = find.routes(b);
@@ -214,7 +212,7 @@ export function browserRoutes({ base, legends, api }) {
       (covered.has(source) || featured.has(source));
     let precomputed = coveredPair ? calculate() : null;
     if (precomputed && reached(precomputed)) precomputed.precomputed = true;
-    if (b && live.length && api.cachedWork && (precomputed?.paths[b]?.length ?? Infinity) > 2) {
+    if (b && !recentMiss && (live.length || !reached(precomputed)) && api.cachedWork && (precomputed?.paths[b]?.length ?? Infinity) > 2) {
       // Work from earlier searches can bridge two otherwise unknown sides.
       // Keep it out of the leads sent to the verifier.
       localWork.push(...await api.cachedWork());
@@ -223,7 +221,7 @@ export function browserRoutes({ base, legends, api }) {
         let joined = calculate();
         // The bounded cache scan can miss follow pages. Restore the boundary
         // of a merge partner before accepting a longer route on reload.
-        if (joined.paths[b]?.length >= detourHops && api.cachedEndpoint && active.includes("Social")) {
+        if (live.length && joined.paths[b]?.length >= detourHops && api.cachedEndpoint && active.includes("Social")) {
           const endpoint = live[0].toLowerCase();
           const review = localWork.flatMap(p=>p.edges).find(([author,,mode]) =>
             mode === "Reviews" && author.toLowerCase() === endpoint);
@@ -248,9 +246,22 @@ export function browserRoutes({ base, legends, api }) {
         }
         // A cache match can shorten a shared chain. Do not let a long
         // cache-only match suppress normal endpoint discovery.
-        if (joined.paths[b] && (precomputed?.paths[b] || joined.paths[b].length < detourHops))
+        if (joined.paths[b] && (!live.length || precomputed?.paths[b] || joined.paths[b].length < detourHops))
           precomputed = joined;
       }
+    }
+    // A second tab may have added a bridge since the last empty search.
+    // Rejoin local pages first, without reopening network discovery.
+    if (recentMiss) {
+      if(api.cachedWork) localWork.push(...await api.cachedWork());
+      ensure();
+      const joined=localWork.length ? calculate() : {a,paths:{[b]:null}};
+      if (reached(joined)) {
+        ready=undefined;
+        return {...joined,communityEligible:!featured.has(source)};
+      }
+      return {...joined,replayedMiss:true,progress:ready.progress,distances:ready.distances,
+        communityEligible:!featured.has(source),noPublicOrgs:ready.noPublicOrgs};
     }
     const hit = precomputed && reached(precomputed);
     let learnedShortcut=false;
@@ -801,6 +812,14 @@ export function browserRoutes({ base, legends, api }) {
           }
         }
       }
+    }
+    // Reuse every verified edge from this search when a failed or stale
+    // server feed recovers. Never repeat endpoint or bridge discovery.
+    if (b && !reached(result) && recoverIndex) {
+      ensure();
+      const fresh=await recoverIndex();
+      ensure();
+      if(fresh) result=calculate(fresh);
     }
     if (problem && !reached(result)) throw problem;
     // Bridge discovery can run multiple searches. Only score awards once.

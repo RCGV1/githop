@@ -75,6 +75,7 @@ test("One bounded daily outcome per completed search, distinguishing index and c
     [false, 7, false, "route:miss:7"],
     [false, 0, false, "route:miss:0"],
     [false, 500, false, "route:miss:20"],
+    [false, undefined, false, "route:miss:unknown"],
   ]) {
     const event = searchEvent(found, calls, indexed);
     assert.equal(event, expected);
@@ -83,6 +84,18 @@ test("One bounded daily outcome per completed search, distinguishing index and c
   for (const event of ["route:cache:1","route:found:0","route:index:2","route:miss:21","route:user:1"])
     assert.equal(await post("/events", { event }), 400);
   assert.equal(await post("/events", { event:"route:found:1", login:"visitor" }), 400);
-  assert.equal(db.prepare("SELECT sum(hits) AS n FROM totals").get().n, 8);
+  assert.equal(db.prepare("SELECT sum(hits) AS n FROM totals").get().n, 9);
   assert.equal(db.prepare("SELECT hits FROM totals WHERE event='route:index:0'").get().hits, 2);
+});
+
+test("miss diagnostics use fixed categories with no account identifiers",async()=>{
+  const {searchEvent}=await import("./public/metrics.js");
+  const {post}=setup();
+  for(const reason of ["repeat","local","featured","feed"]){
+    const event=searchEvent(false,0,false,reason);
+    assert.equal(event,"route:miss:0:"+reason);
+    assert.equal(await post("/events",{event}),204);
+  }
+  assert.equal(await post("/events",{event:"route:miss:7:feed"}),204);
+  assert.equal(await post("/events",{event:"route:miss:0:someone"}),400);
 });

@@ -377,7 +377,7 @@ test("The 500-call budget admits 250 two-read jobs without losing verified membe
  assert.equal(calls,500);assert.equal(status.verified,250);
  assert.equal(status.activeRecords,250);
  assert.equal(status.pending,1);
- assert.equal((await learnedProfiles(db,day)).length,128);
+ assert.equal((await learnedProfiles(db,day)).length,250);
  await drainOne(db,day+86400000,read);
  assert.equal((await growthStatus(db,day+86400000)).activeRecords,251);
 });
@@ -652,4 +652,21 @@ test("A verified disconnected collaborator can bridge through a follower on an i
   const result=await browserRoutes({base,legends:[],api:{}})({a:"peer1",b:"bridge",enabled:modes});
   assert.deepEqual(result.paths.bridge.map(x=>x.to),["author","bridge"]);
   assert.equal((await growthStatus(db,now)).pending,0);
+});
+
+test("dense public rosters and follows still fit the shared list byte budget",async()=>{
+  const db=store(),day=Date.UTC(2027,5,1);
+  const insert=db.sql.prepare("INSERT INTO org_samples(org,state,expires,payload,category) VALUES(?,'verified',?,?,'list')");
+  for(let i=0;i<270;i++){
+    const anchor=("account"+i).padEnd(39,"a");
+    const links=Array.from({length:100},(_,j)=>{
+      const name=("person"+i+"x"+j).padEnd(39,"x");
+      return i%2 ? {mode:"Social",owner:name,writer:anchor} : {mode:"Orgs",org:anchor,member:name};
+    });
+    insert.run("sample"+i,day/86400000+1,JSON.stringify(links));
+  }
+  const profiles=await learnedProfiles(db,day);
+  assert.ok(profiles.length>100);
+  assert.ok(Buffer.byteLength(JSON.stringify(profiles))<=860000);
+  assert.equal(profiles.reduce((n,p)=>n+p.edges.length+p.groups.length,0)%100,0);
 });

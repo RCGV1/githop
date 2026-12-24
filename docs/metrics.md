@@ -28,7 +28,7 @@ Each completed lookup posts one allowlisted event to the existing daily totals c
 - `route:index:0` counts a match from precomputed evidence or a static featured result.
 - `route:cache:0` counts other successful lookups requiring no GitHub fetch, including repeated searches.
 - `route:found:N` counts successes with GitHub requests, including checks for shorter paths.
-- `route:miss:N` counts completed lookups with no route.
+- `route:miss:N` counts completed lookups with no route. New zero-call misses distinguish repeat legend results (repeat), two featured accounts (featured), and local evidence (local). A feed suffix takes precedence when the shared index was unavailable after retry. These flags describe conditions, not causality. Missing counts use route:miss:unknown. Older zeroes cannot be classified retroactively.
 - `route_error` counts errors separately. Superseded searches do not submit outcomes.
 
 These aggregate counters measure completed lookups and include shared routes, repeat visits and legend switches. Use the separate daily browser counters for audience estimates. Client reports are untrusted. Do not use them for verified rankings, billing or quota enforcement. Concurrent cancellations can affect fetch counts if a prior lookup still has queued reads. A cached response, the initial graph and the shared hop feed do not consume a GitHub fetch in this measurement.

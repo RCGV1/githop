@@ -57,3 +57,24 @@ test("A daily visit is local to one browser with a 30-day returning window",()=>
   for(const agent of ["Discordbot/2.0","Googlebot","HeadlessChrome","Lighthouse","Slackbot-LinkExpanding","curl/8"])
     assert.ok(automated(agent));
 });
+
+test("failed feed recovers on the same miss without repeating discovery",async t=>{
+  const original=globalThis.fetch;
+  t.after(()=>{ globalThis.fetch=original;delete globalThis.self;delete globalThis.postMessage; });
+  globalThis.self={};
+  let result,reads=0,git=0;
+  globalThis.postMessage=m=>{if(!m.progress)result=m.result};
+  globalThis.fetch=async url=>{
+    if(url.startsWith("/graph.json"))return Response.json({profiles:[],legends:[["legend"]]});
+    if(url==="/hop-index")return ++reads===1 ? new Response(null,{status:500}) :
+      Response.json([{a:"bridge",learned:true,edges:[["bridge","legend","Social"]],groups:[]}]);
+    git++;
+    return Response.json(url.includes("/followers?")?[{type:"User",login:"bridge"}]:[]);
+  };
+  await import("./public/engine.js?recover");
+  await self.onmessage({data:{a:"visitor",b:"legend",serial:1,enabled:["Social"]}});
+  assert.equal(result.paths.legend.length,2);
+  assert.equal(reads,2);
+  assert.equal(git,2);
+  assert.equal(result.githubRequests,2);
+});
