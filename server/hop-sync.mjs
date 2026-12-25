@@ -103,12 +103,12 @@ export async function refreshHops(db,request=fetch,now=Date.now()) {
 
 // Reading a snapshot must never enqueue upstream traffic or retire a
 // known connection based solely on the time since the last manual import.
-export async function hopFeed(db) {
+export async function hopFeed(db,{compact=false}={}) {
   const now=Date.now();
-  if(hopCache?.db===db && hopCache.until>now) return hopCache.value;
+  if(hopCache?.db===db && hopCache.compact===compact && hopCache.until>now) return hopCache.value;
   const row=await db.prepare("SELECT payload FROM hop_snapshots ORDER BY checked DESC LIMIT 1").first();
-  const learned=await learnedProfiles(db,now);
-  const value=learned.length ? JSON.stringify([...JSON.parse(row?.payload ?? "[]"),...learned]) : row?.payload ?? "null";
-  hopCache={db,until:now+60000,value};
+  const learned=await learnedProfiles(db,now,compact);
+  const value=compact ? JSON.stringify({v:2,snapshot:JSON.parse(row?.payload ?? "[]"),samples:learned}) : learned.length ? JSON.stringify([...JSON.parse(row?.payload ?? "[]"),...learned]) : row?.payload ?? "null";
+  hopCache={db,compact,until:now+60000,value};
   return value;
 }

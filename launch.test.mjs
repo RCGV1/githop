@@ -116,3 +116,11 @@ test("a failed D1 feed is not cached and the next read recovers",async()=>{
   fail=false;
   assert.equal((await read()).status,200);
 });
+
+test("only the versioned index request gets compact samples",async()=>{
+  const DB={prepare(){return {first:()=>null,bind:()=>({all:()=>({results:[]})})}}};
+  const read=q=>serveApi(new Request(site+"/hop-index"+q),{DB});
+  assert.deepEqual(await (await read("?v=2")).json(),{v:2,snapshot:[],samples:[]});
+  assert.equal(await (await read("")).json(),null);
+  assert.equal((await read("?v=2&user=example")).status,400);
+});

@@ -670,3 +670,37 @@ test("dense public rosters and follows still fit the shared list byte budget",as
   assert.ok(Buffer.byteLength(JSON.stringify(profiles))<=860000);
   assert.equal(profiles.reduce((n,p)=>n+p.edges.length+p.groups.length,0)%100,0);
 });
+
+import {packSample} from "./server/growth.mjs";
+import {profilesFor,unpackFeed} from "./public/feed.js";
+
+test("compact feed preserves both follow directions, work URLs, groups and snapshots",()=>{
+ const links=[
+   ["alice","bob"].map(owner=>({owner,writer:"sam",mode:"Social",ids:[987654,987655]})),
+   ["jay","alex"].map(writer=>({owner:"bob",writer,mode:"Social",ids:[987654,987655]})),
+   ["sam","jay"].map(member=>({member,org:"team",mode:"Orgs",ids:[987654]})),
+   ["Issues","PRs","Reviews"].map((mode,i)=>({mode,owner:"alex",writer:"jay",
+     ids:[987654,987655,123+i],path:"team/repo/"+(i?"pull":"issues")+"/"+(10+i)}))
+ ];
+ const snapshot=[{a:"core",edges:[],groups:[],sharedHop:true}];
+ const wire=JSON.stringify({v:2,snapshot,samples:links.map(packSample)});
+ assert.doesNotMatch(wire,/987654|987655|following|Commented/);
+ const expected=snapshot.concat(profilesFor(links.flat()));
+ assert.deepEqual(unpackFeed(JSON.parse(wire)),expected);
+ assert.deepEqual(unpackFeed(expected),expected);
+ assert.throws(()=>unpackFeed({v:3}));
+});
+
+test("compact feed fits 20,000 verified follows and remains separate from legacy reads",async()=>{
+ const db=store();
+ const insert=db.sql.prepare("INSERT INTO org_samples(org,state,expires,payload,category) VALUES(?,'verified',?,?,'list')");
+ for(let i=0;i<400;i++){
+   const links=Array.from({length:50},(_,j)=>({mode:"Social",owner:"user"+i+"x"+j,writer:"peer"+i,ids:[987654,987655]}));
+   insert.run("following/peer"+i,Math.floor(t/86400000)+1,JSON.stringify(links));
+ }
+ const old=await hopFeed(db), compact=await hopFeed(db,{compact:true});
+ assert.ok(Buffer.byteLength(compact)<860000);
+ assert.ok(compact.length<old.length);
+ assert.equal(unpackFeed(JSON.parse(compact)).flatMap(p=>p.edges).length,20000);
+ assert.equal(old,await hopFeed(db));
+});

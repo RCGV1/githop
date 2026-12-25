@@ -17,7 +17,7 @@ test("The browser worker counts GitHub requests separately from graph downloads 
   let calls = 0;
   globalThis.fetch = async url => {
     if (url.startsWith("/graph.json")) return Response.json({profiles:[],legends:[["legend"]]});
-    if (url === "/hop-index") return Response.json([]);
+    if (url === "/hop-index?v=2") return Response.json([]);
     assert.ok(url.startsWith("https://api.github.com/"));
     calls++;
     return Response.json(url.includes("/followers?") ? [{type:"User",login:"legend"}] : []);
@@ -66,7 +66,7 @@ test("failed feed recovers on the same miss without repeating discovery",async t
   globalThis.postMessage=m=>{if(!m.progress)result=m.result};
   globalThis.fetch=async url=>{
     if(url.startsWith("/graph.json"))return Response.json({profiles:[],legends:[["legend"]]});
-    if(url==="/hop-index")return ++reads===1 ? new Response(null,{status:500}) :
+    if(url==="/hop-index?v=2")return ++reads===1 ? new Response(null,{status:500}) :
       Response.json([{a:"bridge",learned:true,edges:[["bridge","legend","Social"]],groups:[]}]);
     git++;
     return Response.json(url.includes("/followers?")?[{type:"User",login:"bridge"}]:[]);

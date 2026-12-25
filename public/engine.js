@@ -1,3 +1,4 @@
+import {unpackFeed} from "./feed.js";
 import { unpackGraph } from "./archive.js";
 import { browserRoutes } from "./routes.js";
 import { createDiscovery, ServiceError } from "./discovery.js";
@@ -15,11 +16,10 @@ const api = createDiscovery({
 let ready, latest, loadedAt=0;
 async function feed(reload=false) {
   try {
-    const response=await fetch("/hop-index",{signal:AbortSignal.timeout(2500),
+    const response=await fetch("/hop-index?v=2",{signal:AbortSignal.timeout(2500),
       cache:reload?"no-store":"default",referrerPolicy:"no-referrer"});
     if(response.ok) {
-      const rows=await response.json();
-      if(rows===null || Array.isArray(rows))return rows ?? [];
+      return unpackFeed(await response.json());
     }
   } catch { /* The bundled graph still works offline. */ }
 }

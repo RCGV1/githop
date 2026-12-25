@@ -1,3 +1,4 @@
+import {profilesFor} from "../public/feed.js";
 import {extendReach} from "./reach.mjs";
 import { excluded } from "../public/accounts.js";
 
@@ -113,25 +114,51 @@ export function estimatedGain(key,index){
   return gain/callCost(key);
 }
 
-export async function learnedProfiles(db,now=Date.now()){
+// No account IDs or verification metadata cross the wire. The only
+// numeric identifier retained is the public comment permalink fragment.
+export function packSample(links){
+  links=links.filter(l=>l.mode==="Orgs"?!excluded(l.member):!excluded(l.owner)&&!excluded(l.writer));
+  const first=links[0];
+  if(first?.mode==="Orgs" && links.every(l=>l.mode==="Orgs" && l.org===first.org))
+    return ["o",first.org,links.map(l=>l.member)];
+  if(first?.mode==="Social" && links.every(l=>l.mode==="Social")){
+    if(links.every(l=>l.writer===first.writer))return ["w",first.writer,links.map(l=>l.owner)];
+    if(links.every(l=>l.owner===first.owner))return ["f",first.owner,links.map(l=>l.writer)];
+  }
+  return ["e",links.map(l=>[l.owner,l.writer,l.mode,l.path,l.mode==="Reviews"?null:l.ids?.at(-1)])];
+}
+
+export async function learnedProfiles(db,now=Date.now(),compact=false){
   // Reserve space for short-lived rosters independently of thread expiry.
   const day=Math.floor(now/dayMs);
   const selected=[];
   // Limit both D1 response size and browser graph growth. Favor recent,
   // useful samples and keep each resource whole. Never page by visitor.
-  for(const [category,limit] of [["discussion",384],["list",256]]){
+  const limits=compact ? [["discussion",1024],["list",1024]] : [["discussion",384],["list",256]];
+  for(const [category,limit] of limits){
     let remaining=category==="discussion"?640000:860000;
     // Fill leftover space only after serving user-triggered checks.
     let slots=limit;
     const included=new Set();
     for(const source of [category,"idle-"+category]){
-      for(let offset=0;offset<limit && slots>0 && remaining>=128;offset+=64){
+      for(let offset=0;offset<limit && slots>0 && remaining>=128;offset+=96){
         const {results}=await db.prepare(`SELECT payload FROM org_samples
           WHERE state='verified' AND category=? AND expires>?
-          ORDER BY expires DESC,gain DESC,rowid DESC LIMIT 64 OFFSET ?`)
+          ORDER BY expires DESC,gain DESC,rowid DESC LIMIT 96 OFFSET ?`)
           .bind(source,day,offset).all();
         for(const row of results){
           const links=JSON.parse(row.payload);
+          if(compact){
+            // ASCII-only public identifiers. Count serialized rows including
+            // a separator, and admit entire resources in legacy priority order.
+            const sample=packSample(links);
+            const bytes=JSON.stringify(sample).length+1;
+            if(bytes>remaining)continue;
+            remaining-=bytes;
+            selected.push(sample);
+            if(--slots===0)break;
+            continue;
+          }
           // Each account gets one wrapper across all selected lists.
           // Reserve the punctuation and labels plus every occurrence of
           // each ASCII handle. Only charge for a wrapper after admission.
@@ -153,35 +180,11 @@ export async function learnedProfiles(db,now=Date.now()){
           selected.push(...links);
           if(--slots===0)break;
         }
-        if(results.length<64 || remaining<128)break;
+        if(results.length<96 || remaining<128)break;
       }
     }
   }
-  return profilesFor(selected);
-}
-
-function profilesFor(links){
-  const byAuthor=new Map();
-  for(const link of links)addLink(link);
-  function addLink(link){
-    const {owner,writer,mode,path,ids}=link;
-    if(mode==="Orgs"){
-      if(excluded(link.member))return;
-      if(!byAuthor.has(link.member))byAuthor.set(link.member,{a:link.member,learned:true,groups:[],edges:[]});
-      byAuthor.get(link.member).groups.push(["Orgs",link.org,"orgs/"+link.org+"/people"]);
-      return;
-    }
-    if(excluded(owner)||excluded(writer))return;
-    if(!byAuthor.has(writer))byAuthor.set(writer,{a:writer,learned:true,groups:[],edges:[]});
-    if(mode==="Social"){
-      byAuthor.get(writer).edges.push([owner,writer,mode,"@"+writer+" follows @"+owner,writer+"?tab=following"]);
-      return;
-    }
-    const merged=mode==="Reviews";
-    byAuthor.get(writer).edges.push([owner,writer,mode,(merged?"Merged ":"Commented on ")+path,
-      merged?path:path+"#issuecomment-"+ids.at(-1)]);
-  }
-  return [...byAuthor.values()];
+  return compact ? selected : profilesFor(selected);
 }
 
 // Repeated work in a disconnected community is a useful signal even

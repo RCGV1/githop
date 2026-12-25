@@ -56,12 +56,13 @@ export async function serveApi(req,env,ctx,reach){
       });
       return json(rows,120);
     }
-    if(search)return empty(400);
+    const compact=path==="/hop-index" && search==="?v=2";
+    if(search && !compact)return empty(400);
     if(path==="/hop-index"){
       try {
         // A browser may cancel its 2.5s request while another still needs
         // the shared D1 result. Keep the originating read alive until settled.
-        const pending=sharedRead("feed",60000,()=>hopFeed(env.DB));
+        const pending=sharedRead(compact?"feed2":"feed",60000,()=>hopFeed(env.DB,{compact}));
         ctx?.waitUntil?.(pending.catch(()=>{}));
         return json(await pending,300);
       } catch {
